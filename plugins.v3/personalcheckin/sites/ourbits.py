@@ -13,6 +13,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, Optional, Tuple
@@ -87,6 +88,43 @@ class OurbitsSite(SiteAdapter):
                 break
         return text, last_err
 
+    def _nudge(self, browser: Any) -> None:
+        """让页面像被真人打开：模拟窗口焦点 + 鼠标移动到验证框附近。
+
+        实测 Cloudflare Turnstile 的挑战脚本在「后台标签 / 无焦点窗口」里会卡死
+        （iframe 主线程阻塞、token 永远为空）；人工在 noVNC 里打开则能正常过。
+        这里补齐两个信号：Emulation.setFocusEmulationEnabled 让页面以为窗口有焦点，
+        再在 .cf-turnstile 附近移动几次鼠标。失败不影响主流程。
+        """
+        try:
+            browser.send("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        except CdpError:
+            pass
+        pos = None
+        try:
+            raw = str(browser.eval(
+                "(() => {const el=document.querySelector('.cf-turnstile');"
+                "if(!el)return '';const r=el.getBoundingClientRect();"
+                "return JSON.stringify({x:r.x+r.width/2,y:r.y+r.height/2,w:r.width,h:r.height});})()"
+            ) or "")
+            if raw.startswith("{"):
+                pos = json.loads(raw)
+        except Exception:
+            pos = None
+        if not pos or not pos.get("w"):
+            pos = {"x": 480, "y": 420}
+        for i in range(4):
+            try:
+                browser.send("Input.dispatchMouseEvent", {
+                    "type": "mouseMoved",
+                    "x": pos["x"] + (i - 1.5) * 8,
+                    "y": pos["y"] + (i % 2) * 5,
+                    "button": "none",
+                })
+            except CdpError:
+                pass
+            time.sleep(0.3)
+
     def run(self, ctx: Any) -> SiteResult:
         timeout = float(getattr(ctx, "timeout", 0) or 60)
         last_text = ""
@@ -94,10 +132,12 @@ class OurbitsSite(SiteAdapter):
         for attempt in range(1, MAX_TRIES + 1):
             browser = None
             try:
-                browser, _ = open_page(SIGN_URL, timeout=timeout)
+                # 前台标签打开：后台标签会被 Chrome 节流，Turnstile 挑战起不来
+                browser, _ = open_page(SIGN_URL, timeout=timeout, activate=True)
             except CdpError as exc:
                 return SiteResult(ERROR, str(exc))
             try:
+                self._nudge(browser)
                 last_text, last_err = self._wait_result(browser)
             except CdpError as exc:
                 return SiteResult(ERROR, f"浏览器执行失败：{exc}")
