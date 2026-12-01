@@ -33,10 +33,10 @@ class BaoziLottery(_PluginBase):
         记录接口（__fetch_winning_records）需要按站点分别实现；
       - 配置项 cookie 目前是单站点字段，多站点时改成 {site_id: cookie} 并加站点选择器。
     """
-    plugin_name = "Baozi自动抽奖助手"
-    plugin_desc = "定时自动抽奖（当前支持包子PT幸运大转盘）：抽中 VIP 也继续抽，带实时进度、今日/累计战报与手动控制。"
+    plugin_name = "多站点抽奖"
+    plugin_desc = "定时自动抽奖，当前支持包子PT幸运大转盘：抽中 VIP 也继续抽，带实时进度、今日/累计战报与手动控制。"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.1.2"
+    plugin_version = "1.1.3"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "baozilottery_"
