@@ -45,9 +45,10 @@ class PersonalCheckin(_PluginBase):
     """自用签到插件。"""
 
     plugin_name = "自用签到"
-    plugin_desc = "NodeSeek / DeepFlood / linux.sb / yzyy 每日签到：8–9 点随机执行，记录余额与历史，MP 通知"
+    plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 每日签到（含癫影转盘）："
+                   "8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.1.9"
+    plugin_version = "1.2.0"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
@@ -113,6 +114,10 @@ class PersonalCheckin(_PluginBase):
             config[f"{site.id}_enabled"] = True
             config[f"{site.id}_cookie"] = ""
             config[f"{site.id}_direct"] = site.direct_default
+        # 癫影专属：签到模式 / 转盘开关 / 次数
+        config["dian115_sign_mode"] = "normal"
+        config["dian115_spin"] = True
+        config["dian115_spin_times"] = 20
         return config
 
     def _site_enabled(self, site_id: str) -> bool:
@@ -320,7 +325,7 @@ class PersonalCheckin(_PluginBase):
             # 直连站点第 2 次自动改走代理；没有配代理就一直直连
             use_direct = direct and not (attempt == 2 and proxy)
             ctx = SiteContext(site.id, site.name, cookie=cookie, direct=use_direct,
-                              proxy=proxy, timeout=timeout)
+                              proxy=proxy, timeout=timeout, options=self._config)
             try:
                 result = site.run(ctx)
             except Exception as exc:  # 站点适配器兜住不到的地方
@@ -592,6 +597,39 @@ class PersonalCheckin(_PluginBase):
             ]),
         ]
         for site in SITES:
+            if site.id == "dian115":
+                # 癫影走共享浏览器：不需要 Cookie / 代理，额外给签到模式与转盘配置
+                rows.append(self._row([
+                    self._col(12, 4, self._switch("dian115_enabled", "启用 癫影", "success")),
+                    self._col(12, 4, {
+                        "component": "VSelect",
+                        "props": {
+                            "model": "dian115_sign_mode",
+                            "label": "癫影签到模式",
+                            "items": [
+                                {"title": "普通签到（稳拿当日积分）", "value": "normal"},
+                                {"title": "运气签到（3–10 倍，可能扣分）", "value": "lucky"},
+                            ],
+                        },
+                    }),
+                    self._col(12, 4, self._switch("dian115_spin", "癫影转盘", "primary",
+                                                  hint="开启后每天自动抽满次数（5 积分/次）")),
+                ]))
+                rows.append(self._row([
+                    self._col(12, 4, self._text("dian115_spin_times", "转盘次数（1–20）", "number",
+                                                hint="默认 20，站点每日上限 20")),
+                    self._col(12, 8, {
+                        "component": "VAlert",
+                        "props": {
+                            "type": "info",
+                            "variant": "tonal",
+                            "text": ("癫影走共享浏览器（已登录），不需要填 Cookie；"
+                                     "站点内部接口有 browser proof，OpenAPI 又要求开发者 SDK，"
+                                     "所以插件用页面 UI 操作。签到收益按顶部积分差计算。"),
+                        },
+                    }),
+                ]))
+                continue
             rows.append(self._row([
                 self._col(12, 4, self._switch(f"{site.id}_enabled", f"启用 {site.name}", "success")),
                 self._col(12, 8, self._switch(f"{site.id}_direct", "直连（失败自动改走代理）",

@@ -3,6 +3,7 @@ from typing import Dict, Tuple
 
 from .base import (ALREADY, BLOCKED, ERROR, FAIL, NOAUTH, SKIPPED, STATUS_ICON,
                    STATUS_TEXT, SUCCESS, SiteAdapter, SiteResult)
+from .dian115 import Dian115Site
 from .deepflood import DeepFloodSite
 from .linuxsb import LinuxSbSite
 from .nodeseek import NodeSeekSite
@@ -15,7 +16,7 @@ from .yzyy import YzyySite
 SITES: Tuple[SiteAdapter, ...] = tuple(
     sorted(
         (
-            NodeSeekSite(), DeepFloodSite(), LinuxSbSite(), YzyySite(),
+            NodeSeekSite(), DeepFloodSite(), LinuxSbSite(), YzyySite(), Dian115Site(),
             OpencdSite(), PlayletSite(), SiqiSite(), OurbitsSite(),
         ),
         key=lambda item: item.order,

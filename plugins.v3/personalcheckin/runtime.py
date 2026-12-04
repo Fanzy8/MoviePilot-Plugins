@@ -146,7 +146,7 @@ class SiteContext:
 
     def __init__(self, site_id: str, name: str, cookie: str = "", direct: bool = False,
                  proxy: str = "", timeout: float = 60, ua: str = DEFAULT_UA,
-                 browser: bool = True) -> None:
+                 browser: bool = True, options: Optional[Dict[str, Any]] = None) -> None:
         self.site_id = site_id
         self.name = name
         self.cookie = cookie_header(cookie)
@@ -155,6 +155,7 @@ class SiteContext:
         self.timeout = float(timeout)
         self.ua = ua
         self.browser_enabled = bool(browser)
+        self.options = dict(options or {})
 
     # ---------------------------------------------------------------- HTTP
     def _proxies(self) -> Optional[Dict[str, str]]:
