@@ -28,7 +28,7 @@
   },
   "PersonalCheckin": {
     "name": "自用签到",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "description": "NodeSeek / DeepFlood / linux.sb / yzyy / 癫影（含每日转盘）/ OpenCD / PlayLet / 思齐 / OurBits 每日签到：08–09 点随机分钟执行，单站失败重试两次，记录余额与签到历史，结束发一条汇总通知；支持 CookieCloud 自动刷新与 Windows 一键推送 Cookie。OpenCD/PlayLet 走 OCR 验证码，思齐读取站点 JS 自动填入的验证码；OurBits 走共享浏览器，Cloudflare Turnstile 由浏览器现场完成并自动提交；癫影走共享浏览器，签到可选普通/运气，转盘可开关、次数可调。",
     "author": "Fanzy8",
     "icon": "signin.png",
@@ -36,6 +36,7 @@
     "release": true,
     "system_version": ">=3.2.3",
     "history": {
+      "v1.2.2": "yzyy 站点说明改为「直连优先、失败回落备用代理」，与当前配置一致（原文案仍写着优先备用代理）。",
       "v1.2.1": "癫影转盘净收益改为等顶部积分稳定后再计算（避免抽奖动画期间读到中间值）；修正离线用例未计 5 积分/次成本的测试口径。",
       "v1.2.0": "新增癫影（MADREEL）签到与每日转盘：签到可选普通/运气模式，转盘可开关、次数 1–20 可调；站点内部接口有 browser proof、OpenAPI 需开发者 SDK，故走共享浏览器执行，收益按顶部积分差计算。",
       "v1.0.4": "支持单站点运行（API /run/site/<站点>、详情页每站「运行」按钮）；失败重试只跑失败站点（/run/failed + 每 30 分钟自动重试可恢复失败，每天最多一次），不再重跑全部站点。",

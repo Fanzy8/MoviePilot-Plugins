@@ -178,7 +178,8 @@ class YzyySite(SiteAdapter):
     order = 40
     direct_default = True
     prefer_alt_proxy = True
-    help_text = "登录 yzyy 后复制整段 Cookie；本站优先走「备用代理」（无分流出入口），因为分流代理会把它判成直连而失败"
+    help_text = ("登录 yzyy 后复制整段 Cookie；本站优先直连（代理出口下站点可能不认登录态，"
+                 "表现为按钮仍「点击打卡」），直连失败第 2 次自动回落备用代理")
 
     def run(self, ctx: Any) -> SiteResult:
         """签到页 → 打卡链接 → 结果页；影币从「我的记录」与个人资料页取。"""
