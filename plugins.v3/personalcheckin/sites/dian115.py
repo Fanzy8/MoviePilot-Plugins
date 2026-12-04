@@ -49,6 +49,25 @@ def _balance(text: str) -> int:
         return 0
 
 
+def _stable_balance(browser: CdpBrowser, timeout: float = 15.0, hold: float = 3.0) -> int:
+    """等顶部积分稳定（连续 hold 秒不变）再返回。
+
+    签到/抽奖的积分是异步刷新的，动画期间读会拿到中间值；净收益必须等结算完成后再算。
+    """
+    deadline = time.monotonic() + timeout
+    last = _balance(_text(browser))
+    stable_since = time.monotonic()
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        current = _balance(_text(browser))
+        if current != last:
+            last = current
+            stable_since = time.monotonic()
+        elif time.monotonic() - stable_since >= hold:
+            return current
+    return last
+
+
 def _spin_count(text: str) -> Optional[int]:
     """转盘次数 ``N/20 次``，取第一个匹配。"""
     match = re.search(r"(\d+)\s*/\s*20\s*次", text or "")
@@ -159,7 +178,7 @@ class Dian115Site(SiteAdapter):
             return SiteResult(ERROR, "签到结果超时（页面没有出现完成或已签到提示）")
 
         text = _text(browser)
-        balance = _balance(text)
+        balance = _stable_balance(browser, timeout=10, hold=2)
         if "今日已签到" in text and "签到完成" not in text:
             return SiteResult(ALREADY, "今日已签到",
                               balance=f"{balance} 积分" if balance else "")
@@ -196,7 +215,7 @@ class Dian115Site(SiteAdapter):
         if count >= SPIN_DAILY_LIMIT:
             return f"转盘 {count}/{SPIN_DAILY_LIMIT}（今日已满）"
 
-        start_balance = _balance(_text(browser))
+        start_balance = _stable_balance(browser, timeout=8, hold=2)
         done = 0
         deadline = time.monotonic() + SPIN_TIMEOUT
         while count < min(target, SPIN_DAILY_LIMIT) and time.monotonic() < deadline:
@@ -218,7 +237,7 @@ class Dian115Site(SiteAdapter):
                 break
             done += 1
 
-        end_balance = _balance(_text(browser))
+        end_balance = _stable_balance(browser)
         delta = end_balance - start_balance if (start_balance and end_balance) else 0
         if done == 0:
             return f"转盘 {count}/{SPIN_DAILY_LIMIT}（本次未抽）"

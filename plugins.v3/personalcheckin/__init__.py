@@ -48,7 +48,7 @@ class PersonalCheckin(_PluginBase):
     plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 每日签到（含癫影转盘）："
                    "8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.2.0"
+    plugin_version = "1.2.1"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
