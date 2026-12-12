@@ -57,7 +57,7 @@ class SiQiMowan(_PluginBase):
     plugin_desc = ("自动在思齐站点搬砖、沙滩捡破烂、炼造魔丸并兑换魔力值；"
                    "搬砖／捡破烂／兑换各自独立开关与定时，炼造可跟沙滩同步执行。")
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "3.1.0"
+    plugin_version = "3.1.1"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "siqimowan_"
@@ -1287,6 +1287,19 @@ class SiQiMowan(_PluginBase):
             self._local.session = session
         return session
 
+    def __reset_session(self) -> None:
+        """丢弃当前线程的 Session，下次请求重建连接。
+
+        捡破烂每 121 分钟一轮，复用的 keep-alive 连接常已被中间设备静默丢弃，
+        表现为读超时；只关闭旧 Session 才能换到新连接。"""
+        session = getattr(self._local, "session", None)
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
+            self._local.session = None
+
     def __post_action(self, cookie: str, data: Dict[str, Any],
                       timeout: int = 10) -> Optional[Dict[str, Any]]:
         """发一次 action 请求。超时/异常返回 None（结果未知，调用方不得重试）。"""
@@ -1345,21 +1358,31 @@ class SiQiMowan(_PluginBase):
                                            "quantity": int(quantity)}, timeout=15)
 
     def __fetch_page(self, cookie: str) -> Optional[str]:
-        """取一次 mowan.php，用于读 gameData / recipes 权威状态。"""
-        try:
-            response = self.__session().get(self.MOWAN_URL, headers=self.__headers(False),
-                                            cookies=self.__cookie_to_dict(cookie),
-                                            timeout=15, verify=False)
-            logger.debug(f"获取游戏页面响应状态码：{response.status_code}")
-            if response.status_code != 200:
+        """取一次 mowan.php，用于读 gameData / recipes 权威状态。
+
+        GET 是幂等请求：超时后重建连接重试一次。实测超时多为长间隔后复用
+        死连接所致（同款请求连测 10/10 成功、平均 1.4 秒），不重试会让整轮
+        捡破烂/炼造白跑。"""
+        for attempt in (1, 2):
+            try:
+                response = self.__session().get(self.MOWAN_URL, headers=self.__headers(False),
+                                                cookies=self.__cookie_to_dict(cookie),
+                                                timeout=15, verify=False)
+                logger.debug(f"获取游戏页面响应状态码：{response.status_code}")
+                if response.status_code != 200:
+                    return None
+                return response.text
+            except requests.Timeout:
+                self.__reset_session()
+                if attempt == 1:
+                    logger.warning("获取游戏页面超时，重建连接后重试一次")
+                    continue
+                logger.error("获取游戏页面超时（重试后仍失败）")
                 return None
-            return response.text
-        except requests.Timeout:
-            logger.error("获取游戏页面超时")
-            return None
-        except Exception as e:
-            logger.error(f"获取游戏页面异常：{e}")
-            return None
+            except Exception as e:
+                logger.error(f"获取游戏页面异常：{e}")
+                return None
+        return None
 
     def __fetch_game_state(self, cookie: str,
                            force: bool = False) -> Optional[Dict[str, Any]]:
