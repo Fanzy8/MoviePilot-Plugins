@@ -45,10 +45,10 @@ class PersonalCheckin(_PluginBase):
     """自用签到插件。"""
 
     plugin_name = "自用签到"
-    plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 每日签到（含癫影转盘）："
-                   "8–9 点随机执行，记录余额与历史，MP 通知")
+    plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 / OpenCD / PlayLet / 思齐 / OurBits / 猪猪 "
+                   "每日签到（含癫影转盘）：8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.2.3"
+    plugin_version = "1.2.4"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
