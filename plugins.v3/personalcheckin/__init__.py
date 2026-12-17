@@ -28,7 +28,7 @@ from app.sdk.logging import logger
 from app.sdk.plugin import _PluginBase
 
 from .runtime import (SiteContext, cookie_parse, cookiecloud_cookies, cookie_header,
-                      mp_proxy)
+                      mp_proxy, mp_site_cookies)
 from .sites import (ALREADY, BLOCKED, ERROR, FAIL, NOAUTH, SITE_MAP, SITES, SKIPPED,
                     STATUS_ICON, STATUS_TEXT, SUCCESS, SiteResult)
 
@@ -48,7 +48,7 @@ class PersonalCheckin(_PluginBase):
     plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 每日签到（含癫影转盘）："
                    "8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.2.2"
+    plugin_version = "1.2.3"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
@@ -133,25 +133,36 @@ class PersonalCheckin(_PluginBase):
     def _manual_cookie(self, site_id: str) -> str:
         return cookie_header(str(self._config.get(f"{site_id}_cookie") or ""))
 
-    def _cookie_for(self, site: Any, cloud: Dict[str, str]) -> str:
-        """CookieCloud 优先，但只采用「能通过站点校验」的那一份。
+    @staticmethod
+    def _domain_cookie(domain: str, table: Dict[str, str]) -> str:
+        """从 {域名: cookie} 里按站点根域名取一份 Cookie。"""
+        root = str(domain or "").lstrip(".").lower()
+        if not root or not table:
+            return ""
+        for key, cookie in table.items():
+            item = str(key or "").lstrip(".").lower()
+            if item == root or item.endswith("." + root):
+                candidate = cookie_header(cookie)
+                if candidate:
+                    return candidate
+        return ""
 
-        CookieCloud 同步不到 httpOnly 的 session（NodeSeek 系必须带），只有 cf_clearance
-        的 Cookie 会让服务端当未登录，返回 USER NOT FOUND；此时以手工 Cookie 为身份基底，
-        只借用 Cloud 里较新的 cf_clearance 等字段。
+    def _cookie_for(self, site: Any, cloud: Dict[str, str],
+                    mp: Optional[Dict[str, str]] = None) -> str:
+        """取站点 Cookie：MP 站点表 → CookieCloud → 手工填写。
+
+        1. MP 站点表里的 Cookie（MP 自己的 CookieCloud 同步任务维护，带 httpOnly
+           session 的站只有这份最全）；
+        2. CookieCloud 直取（MP 里没有的站：NodeSeek / DeepFlood / linux.sb / 癫影 等）；
+        3. 都不满足站点 cookie_ok 时，以手工 Cookie 为身份基底，借用 Cloud 里较新的
+           cf_clearance 等字段。
         """
         manual = self._manual_cookie(site.id)
-        cloud_cookie = ""
-        if cloud and site.domain:
-            for domain, cookie in cloud.items():
-                key = str(domain or "").lstrip(".").lower()
-                if key == site.domain or key.endswith("." + site.domain):
-                    candidate = cookie_header(cookie)
-                    if not candidate:
-                        continue
-                    if site.cookie_ok(candidate):
-                        return candidate
-                    cloud_cookie = cloud_cookie or candidate
+        for table in (mp or {}, cloud or {}):
+            candidate = self._domain_cookie(site.domain, table)
+            if candidate and site.cookie_ok(candidate):
+                return candidate
+        cloud_cookie = self._domain_cookie(site.domain, cloud or {})
         if cloud_cookie and manual:
             merged = cookie_parse(manual)
             for key, value in cookie_parse(cloud_cookie).items():
@@ -253,13 +264,14 @@ class PersonalCheckin(_PluginBase):
             cloud = cookiecloud_cookies()
             if cloud:
                 logger.info(f"自用签到：CookieCloud 返回 {len(cloud)} 个域名的 Cookie")
+        mp_cookies = mp_site_cookies()
         results: List[Dict[str, Any]] = []
         skipped_disabled: List[str] = []
         for site in selected:
             if not self._site_enabled(site.id):
                 skipped_disabled.append(site.name)
                 continue
-            cookie = self._cookie_for(site, cloud)
+            cookie = self._cookie_for(site, cloud, mp_cookies)
             if not site.cookie_ok(cookie):
                 result = SiteResult(SKIPPED, "未配置 Cookie")
                 results.append(self._record(run_id, site, result, trigger, now))
@@ -581,7 +593,7 @@ class PersonalCheckin(_PluginBase):
                 self._col(12, 3, self._switch("enabled", "启用插件", "success")),
                 self._col(12, 3, self._switch("notify", "发送通知", "info")),
                 self._col(12, 3, self._switch("cookiecloud", "使用 CookieCloud", "primary",
-                                              hint="开启后优先使用 CookieCloud 里的 Cookie")),
+                                              hint="Cookie 优先取 MP 站点表，MP 没有的站再取 CookieCloud")),
                 self._col(12, 3, self._switch("onlyonce", "立即运行一次", "warning",
                                               hint="保存后约 15 秒执行一轮")),
             ]),
@@ -623,7 +635,7 @@ class PersonalCheckin(_PluginBase):
                         "props": {
                             "type": "info",
                             "variant": "tonal",
-                            "text": ("癫影走共享浏览器（已登录），不需要填 Cookie；"
+                            "text": ("癫影走共享浏览器，Cookie 从 MP 站点表 / CookieCloud 的 portal_token 注入；"
                                      "站点内部接口有 browser proof，OpenAPI 又要求开发者 SDK，"
                                      "所以插件用页面 UI 操作。签到收益按顶部积分差计算。"),
                         },

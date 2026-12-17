@@ -11,6 +11,8 @@
 from __future__ import annotations
 
 import json
+import os
+import sqlite3
 import time
 from contextlib import contextmanager
 from typing import Any, Dict, Iterator, Optional
@@ -263,3 +265,30 @@ def cookiecloud_cookies() -> Dict[str, str]:
         return cookies or {}
     except Exception:
         return {}
+
+
+def mp_site_cookies() -> Dict[str, str]:
+    """读 MoviePilot 站点表里的 cookie（域名为键），只读打开，失败返回空字典。
+
+    MP 自己的站点 cookie 由它的 CookieCloud 同步任务维护，比插件单独直连
+    CookieCloud 多一份（部分站点 MP 会补上 httpOnly 的 session）。
+    """
+    db_path = os.environ.get("MP_USER_DB") or "/config/user.db"
+    if not os.path.exists(db_path):
+        return {}
+    try:
+        con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=3)
+        try:
+            rows = con.execute(
+                "select domain, cookie from site where cookie is not null and cookie != ''"
+            ).fetchall()
+        finally:
+            con.close()
+    except Exception:
+        return {}
+    result: Dict[str, str] = {}
+    for domain, cookie in rows:
+        key = str(domain or "").lstrip(".").lower()
+        if key and cookie:
+            result[key] = str(cookie)
+    return result

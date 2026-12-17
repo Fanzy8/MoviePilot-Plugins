@@ -126,6 +126,36 @@ class CdpBrowser:
             time.sleep(interval)
         return False
 
+    # ------------------------------------------------------------- Cookie
+    def set_cookies(self, cookie: str, domain: str) -> int:
+        """把 cookie 字符串写进共享浏览器的 cookie 库（当前标签页会话）。
+
+        domain 传 ``.ourbits.club`` 这种带点形式，子域也能带上。值来自 MP 站点表
+        / CookieCloud，每次运行都重新注入，不依赖浏览器里遗留的登录态。
+        """
+        count = 0
+        for chunk in (cookie or "").split(";"):
+            if "=" not in chunk:
+                continue
+            name, value = chunk.split("=", 1)
+            name = name.strip()
+            value = value.strip()
+            if not name or not value:
+                continue
+            try:
+                self.send("Network.setCookie", {
+                    "name": name, "value": value, "domain": domain,
+                    "path": "/", "secure": True,
+                })
+                count += 1
+            except CdpError:
+                continue
+        return count
+
+    def navigate(self, url: str) -> None:
+        """当前标签页跳到 url（cookie 注入后再导航用）。"""
+        self.send("Page.navigate", {"url": url})
+
     # ------------------------------------------------------------- 鼠标
     def mouse(self, kind: str, x: float, y: float, buttons: int = 0, click_count: int = 0) -> None:
         params: dict = {"type": kind, "x": round(float(x), 1), "y": round(float(y), 1)}
@@ -138,11 +168,21 @@ class CdpBrowser:
         self.send("Input.dispatchMouseEvent", params)
 
 
-def open_page(url: str, endpoint: str = "", timeout: float = 60, activate: bool = False) -> Tuple[CdpBrowser, str]:
-    """连上共享浏览器并开一个后台标签页，返回 (browser, target_id)。"""
+def open_page(url: str, endpoint: str = "", timeout: float = 60, activate: bool = False,
+              cookie: str = "", cookie_domain: str = "") -> Tuple[CdpBrowser, str]:
+    """连上共享浏览器并开一个标签页，返回 (browser, target_id)。
+
+    传了 ``cookie`` + ``cookie_domain`` 时先在 about:blank 上把 Cookie 注入
+    浏览器的 cookie 库，再导航到目标地址（登录态来自 MP 站点表 / CookieCloud）。
+    """
     browser = CdpBrowser(endpoint, timeout=timeout).connect()
     try:
-        browser.open_tab(url, activate=activate)
+        if cookie and cookie_domain:
+            browser.open_tab("about:blank", activate=activate)
+            browser.set_cookies(cookie, cookie_domain)
+            browser.navigate(url)
+        else:
+            browser.open_tab(url, activate=activate)
     except Exception:
         browser.close()
         raise

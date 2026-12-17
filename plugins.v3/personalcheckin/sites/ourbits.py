@@ -35,7 +35,7 @@ def _num(text: str) -> str:
 def _judge(text: str) -> Optional[SiteResult]:
     """按页面文案判定；返回 None 表示还停在验证环节、没有结论。"""
     if "请先登录" in text or "登录后才能" in text:
-        return SiteResult(NOAUTH, "共享浏览器里 OurBits 未登录，请先登录一次")
+        return SiteResult(NOAUTH, "MP 里的 OurBits Cookie 已失效，请重新登录后同步")
     if "兩步驗證" in text or "两步验证" in text:
         return SiteResult(NOAUTH, "站点要求两步验证，请在浏览器里完成后再试")
     balance = _num(text)
@@ -60,15 +60,15 @@ class OurbitsSite(SiteAdapter):
     name = "OurBits"
     domain = "ourbits.club"
     order = 60
-    help_text = ("用共享浏览器（已登录 OurBits）自动打开签到页，Turnstile 由浏览器现场完成并自动提交；"
-                 "无需填 Cookie。浏览器没登录时先手动登录一次。页面停在验证环节时会自动重开一次。")
+    help_text = ("Cookie 取 MP 站点表 / CookieCloud 里的 ourbits_jwt，打开签到页时注入共享浏览器；"
+                 "Turnstile 由浏览器现场完成并自动提交。")
     # Turnstile 由页面脚本自动提交，失败后重新打开页面比原地重试有效；
     # 但外层 _run_site 的重试对 BLOCKED 不生效（不 retryable），所以重试逻辑放在本站内部。
     retry_note = "页内重试"
 
     def cookie_ok(self, cookie: str) -> bool:
-        # 登录态在共享浏览器里，不看插件里的 Cookie
-        return True
+        # 登录态靠注入的 ourbits_jwt，没有它签到页只会跳登录
+        return "ourbits_jwt=" in (cookie or "")
 
     def _wait_result(self, browser: Any) -> Tuple[str, str]:
         """轮询页面文本直到出现明确结论或超时，返回 (最后文本, 最后的 CDP 错误)。"""
@@ -133,7 +133,8 @@ class OurbitsSite(SiteAdapter):
             browser = None
             try:
                 # 前台标签打开：后台标签会被 Chrome 节流，Turnstile 挑战起不来
-                browser, _ = open_page(SIGN_URL, timeout=timeout, activate=True)
+                browser, _ = open_page(SIGN_URL, timeout=timeout, activate=True,
+                                       cookie=ctx.cookie, cookie_domain=".ourbits.club")
             except CdpError as exc:
                 return SiteResult(ERROR, str(exc))
             try:

@@ -117,12 +117,13 @@ class Dian115Site(SiteAdapter):
     domain = "dian115.com"
     order = 45
     direct_default = True
-    help_text = ("用共享浏览器（已登录癫影）执行签到与转盘，无需填 Cookie。"
-                 "签到模式、转盘开关与次数在配置里选。站点内部接口有 browser proof，纯 HTTP 调不通。")
+    help_text = ("Cookie 取 MP 站点表 / CookieCloud 里的 portal_token，打开页面前注入共享浏览器；"
+                 "签到与转盘在页面 UI 操作。站点内部接口有 browser proof，纯 HTTP 调不通。")
+
 
     def cookie_ok(self, cookie: str) -> bool:
-        # 登录态在共享浏览器里，不看插件 Cookie
-        return True
+        # 登录态靠注入的 portal_token
+        return "portal_token=" in (cookie or "")
 
     def run(self, ctx: Any) -> SiteResult:
         options = getattr(ctx, "options", {}) or {}
@@ -141,6 +142,10 @@ class Dian115Site(SiteAdapter):
         except CdpError as exc:
             return SiteResult(ERROR, f"连不上共享浏览器：{exc}")
         try:
+            # 先把 MP 里的 portal_token 注入浏览器 cookie 库，再开签到页
+            browser.open_tab("about:blank")
+            browser.set_cookies(ctx.cookie, ".dian115.com")
+            browser.close_tab()
             result = self._signin(browser, mode)
             if result.status == NOAUTH:
                 return result
@@ -161,11 +166,11 @@ class Dian115Site(SiteAdapter):
         except CdpError as exc:
             return SiteResult(ERROR, f"打开签到页失败：{exc}")
         if not _wait_text(browser, ("每日签到", "签到完成"), timeout=30):
-            return SiteResult(ERROR, "签到页没有渲染出签到区（共享浏览器可能未登录癫影）")
+            return SiteResult(ERROR, "签到页没有渲染出签到区（MP 里的癫影 Cookie 可能已失效）")
 
         text = _text(browser)
         if "登录" in text and "每日签到" not in text:
-            return SiteResult(NOAUTH, "共享浏览器里癫影未登录，请先登录一次")
+            return SiteResult(NOAUTH, "MP 里的癫影 Cookie 已失效，请重新登录后同步")
         if "签到完成" in text:
             return SiteResult(ALREADY, "今日已签到", balance=f"{_balance(text)} 积分" if _balance(text) else "")
 
