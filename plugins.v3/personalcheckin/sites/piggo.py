@@ -4,6 +4,9 @@
 （「正在验证…」），通过后页面变成「已签到 · +N」、累计/连续天数 +1、饲料 +N。
 登录 Cookie 取 MP 站点表 / CookieCloud（sl-session 等），每次运行注入共享 Chromium；
 Cookie 失效时页面会跳 /login。
+
+站点空闲后服务端会把接口锁成 HTTP 423（「页面已锁定 · 空闲过久，请验证是你本人」）：
+配置了 `piggo_password`（当前登录密码）时自动在锁屏填密码解锁再签到，没配则报 BLOCKED。
 """
 from __future__ import annotations
 
@@ -17,14 +20,59 @@ from .cdp import CdpError, open_page
 
 SIGN_URL = "https://piggo.me/calendar"
 PAGE_WAIT = 30      # 等日历页渲染出签到区
+LOCK_WAIT = 20      # 解锁后等页面回到日历
 RESULT_WAIT = 60    # 点签到后等 Turnstile 通过、页面变成「已签到」
 
 
 def _text(browser: Any) -> str:
     try:
         return str(browser.eval("document.body ? document.body.innerText : ''") or "")
-    except CdpError:
+    except Exception:
         return ""
+
+
+def _locked(browser: Any) -> bool:
+    """锁屏页是否有「当前密码」输入框。"""
+    try:
+        return bool(browser.eval("!!document.querySelector('input[name=password]')"))
+    except Exception:
+        return False
+
+
+def _unlock(browser: Any, password: str) -> bool:
+    """在空闲锁屏页填当前密码并点「解锁」，成功返回 True。"""
+    if not password:
+        return False
+    js = """(() => {
+      const inp = document.querySelector('input[name=password]');
+      if (!inp) return 'no-input';
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(inp, %s);
+      inp.dispatchEvent(new Event('input', {bubbles: true}));
+      inp.dispatchEvent(new Event('change', {bubbles: true}));
+      const btn = Array.from(document.querySelectorAll('button')).find(
+        x => x.type === 'submit' && x.innerText.includes('解锁'));
+      if (!btn) return 'no-button';
+      btn.click();
+      return 'clicked';
+    })()""" % json.dumps(password)
+    try:
+        if browser.eval(js) != "clicked":
+            return False
+    except Exception:
+        return False
+    deadline = time.monotonic() + LOCK_WAIT
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        if _locked(browser):
+            continue
+        try:
+            title = str(browser.eval("document.title") or "")
+        except Exception:
+            continue
+        if "日历" in title:
+            return True
+    return False
 
 
 def _balance(text: str) -> str:
@@ -49,7 +97,8 @@ def _logged_out(text: str) -> bool:
 
 def _find_sign_button(browser: Any) -> Optional[Dict[str, Any]]:
     """找「签到 · +N」按钮的屏幕坐标（排除补签/已签到）。"""
-    raw = browser.eval("""(() => {
+    try:
+        raw = browser.eval("""(() => {
       const b = Array.from(document.querySelectorAll('button')).find(
         x => x.innerText.includes('签到') && !x.innerText.includes('补') && !x.innerText.includes('已签到'));
       if (!b) return '';
@@ -57,6 +106,8 @@ def _find_sign_button(browser: Any) -> Optional[Dict[str, Any]]:
       if (!r.width || !r.height) return '';
       return JSON.stringify({x: r.x + r.width / 2, y: r.y + r.height / 2, text: b.innerText.trim()});
     })()""")
+    except Exception:
+        return None
     if not raw:
         return None
     try:
@@ -73,7 +124,8 @@ class PiggoSite(SiteAdapter):
     domain = "piggo.me"
     order = 65
     help_text = ("Cookie 取 MP 站点表 / CookieCloud（sl-session 等），每次运行注入共享浏览器；"
-                 "打开日历页点「签到」，Cloudflare Turnstile 由浏览器自动通过。")
+                 "打开日历页点「签到」，Cloudflare Turnstile 由浏览器自动通过。"
+                 "站点空闲锁屏（423）时用插件配置里的「猪猪当前密码」自动解锁。")
 
     def cookie_ok(self, cookie: str) -> bool:
         # 登录态靠 sl-session；jwt 是旧字段（7 月的已过期值仍留在浏览器里）
@@ -86,6 +138,8 @@ class PiggoSite(SiteAdapter):
 
     def run(self, ctx: Any) -> SiteResult:
         timeout = float(getattr(ctx, "timeout", 0) or 60)
+        options = getattr(ctx, "options", None) or {}
+        password = str(options.get("piggo_password") or "").strip()
         try:
             browser, _ = open_page(SIGN_URL, timeout=timeout, activate=True,
                                    cookie=ctx.cookie, cookie_domain=".piggo.me")
@@ -101,10 +155,17 @@ class PiggoSite(SiteAdapter):
                 text = _text(browser)
                 try:
                     href = str(browser.eval("location.href") or "")
-                except CdpError:
+                except Exception:
                     href = ""
                 if _logged_out(text) or "/login" in href:
                     return SiteResult(NOAUTH, "MP 里的猪猪 Cookie 已失效，请重新登录后同步")
+                if _locked(browser):
+                    if not password:
+                        return SiteResult(BLOCKED, "猪猪页面被站点空闲锁锁住（服务端 423）；在插件配置里填「猪猪当前密码」可自动解锁")
+                    if not _unlock(browser, password):
+                        return SiteResult(BLOCKED, "猪猪空闲锁自动解锁失败（密码可能已改）")
+                    deadline = time.monotonic() + PAGE_WAIT
+                    continue
                 if _signed(text):
                     return self._result(ALREADY, "今日已签到", text)
                 button = _find_sign_button(browser)
@@ -129,7 +190,7 @@ class PiggoSite(SiteAdapter):
                         result.reward = f"+{reward.group(1)} 饲料"
                     return result
             return SiteResult(BLOCKED, f"Turnstile 没过（点签到后 {RESULT_WAIT}s 页面没变成已签到）")
-        except CdpError as exc:
-            return SiteResult(ERROR, f"共享浏览器执行失败：{exc}")
+        except Exception as exc:
+            return SiteResult(ERROR, f"共享浏览器执行失败：{type(exc).__name__}: {exc}")
         finally:
             browser.close()

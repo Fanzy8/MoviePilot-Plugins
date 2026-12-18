@@ -36,6 +36,7 @@ TZ = ZoneInfo("Asia/Shanghai")
 START_HOUR = 8
 MAX_ATTEMPTS = 3
 RETRY_DELAYS = (10, 30)
+RETRY_MAX_PER_DAY = 3      # 失败站点自动重试：每天 10/15/19 点各一次机会
 HISTORY_MAX = 1000
 HISTORY_PAGE_ROWS = 50
 LEGACY_PLUGIN_ID = "YzyySignin"
@@ -48,7 +49,7 @@ class PersonalCheckin(_PluginBase):
     plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 / OpenCD / PlayLet / 思齐 / OurBits / 猪猪 "
                    "每日签到（含癫影转盘）：8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.2.4"
+    plugin_version = "1.2.5"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
@@ -118,6 +119,8 @@ class PersonalCheckin(_PluginBase):
         config["dian115_sign_mode"] = "normal"
         config["dian115_spin"] = True
         config["dian115_spin_times"] = 20
+        # 猪猪空闲锁（服务端 423）：填当前登录密码后自动解锁，留空则遇锁报 BLOCKED
+        config["piggo_password"] = ""
         return config
 
     def _site_enabled(self, site_id: str) -> bool:
@@ -447,25 +450,39 @@ class PersonalCheckin(_PluginBase):
         self.del_data("onlyonce_pending")
         self.run_all(trigger="manual")
 
-    def _job_retry_failed(self) -> None:
-        """自动重试：只跑今天失败且可恢复的站点，每天最多一次。
+    def _retry_used(self, day: str) -> int:
+        """今天已经自动重试过几次（兼容旧值：纯日期算 1 次）。"""
+        state = str(self.get_data("retry_day") or "")
+        if not state.startswith(day):
+            return 0
+        if ":" not in state:
+            return 1
+        try:
+            return int(state.rsplit(":", 1)[1])
+        except (TypeError, ValueError):
+            return 1
 
-        Cookie 失效/站点明确拒绝不自动重试（重试也无效，只会多一条失败通知），
-        需要时用详情页的「只跑失败站点」按钮手动触发。
+    def _job_retry_failed(self) -> None:
+        """自动重试：只跑今天失败且可恢复的站点，每天最多 RETRY_MAX_PER_DAY 次。
+
+        10 / 15 / 19 点各给一次机会：早上 Turnstile 没放行不代表过不去，
+        下午再试常能过（实测 Turnstile 放行耗时不定）。Cookie 失效/站点明确拒绝
+        不自动重试（重试也无效，只会多一条失败通知），需要时用详情页的
+        「只跑失败站点」按钮手动触发。
         """
         now = datetime.now(TZ)
         day = now.strftime("%Y-%m-%d")
         last_run = self.get_data("last_run") or {}
         if not str(last_run.get("ts") or "").startswith(day):
             return
-        retried = self.get_data("retry_day") or ""
-        if retried == day:
+        used = self._retry_used(day)
+        if used >= RETRY_MAX_PER_DAY:
             return
         ids = self.failed_sites(statuses=(ERROR, BLOCKED))
         if not ids:
             return
-        self.save_data("retry_day", day)
-        logger.info(f"自用签到：自动重试失败站点 {', '.join(ids)}")
+        self.save_data("retry_day", f"{day}:{used + 1}")
+        logger.info(f"自用签到：自动重试失败站点 {', '.join(ids)}（第 {used + 1} 次）")
         self.run_all(trigger="retry", site_ids=ids)
 
     def get_service(self) -> List[Dict[str, Any]]:
@@ -491,10 +508,11 @@ class PersonalCheckin(_PluginBase):
             {
                 "id": "PersonalCheckinRetry",
                 "name": "自用签到 · 失败站点重试",
-                # 主任务跑完后每 30 分钟看一次：只重跑可恢复的失败站点，每天最多一次
+                # 主任务跑完后 10/15/19 点各看一次：只重跑可恢复的失败站点，每天最多 3 次
                 # 首次重试推迟到 10:00：主任务 8 点跑，8-10 点之间保活会做多次择优，
                 # 节点可能已经换过；出口 IP 被 Cloudflare 拦的情况要靠这个时间差规避。
-                "trigger": CronTrigger(hour="10-13", minute="*/30", timezone=TZ),
+                # 下午再给两次机会：Turnstile 放行耗时不定，早上 blocked 不代表过不去。
+                "trigger": CronTrigger(hour="10,15,19", minute="0", timezone=TZ),
                 "func": self._job_retry_failed,
                 "kwargs": {},
             },
@@ -659,6 +677,10 @@ class PersonalCheckin(_PluginBase):
                     },
                 }),
             ]))
+        rows.append(self._row([
+            self._col(12, 12, self._text("piggo_password", "🔒 猪猪当前密码（空闲锁自动解锁）", "password",
+                                          hint="站点空闲后锁屏（服务端 423），填当前登录密码后插件自动解锁再签到；留空则遇锁跳过")),
+        ]))
         rows.append(self._row([
             self._col(12, 12, {
                 "component": "VAlert",
