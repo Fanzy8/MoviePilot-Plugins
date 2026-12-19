@@ -8,7 +8,8 @@
 - 未在座且有 join → join，金额只取 ``limits.minAmount``
 - 5 张且 ≤10.5 点（5 小）→ 有 stand 就 stand，没有 stand 就**不发请求**，绝不 hit
 - ``total < 8`` → hit（含半点，7.5 也要）；``total >= 8`` → stand
-- bust/stopped/folded → 什么都不做；单局最多 5 次 hit；每小时 5 局（19–24 点 6 局），每天最多 125 局
+- bust/stopped/folded → 什么都不做；单局最多 5 次 hit；每小时 10 局，每天最多 240 局
+- 调度每 20 秒一轮（报名窗口实测只有约 30 秒，60 秒轮询会漏掉六成的桌）
 """
 import json
 import time
@@ -30,9 +31,27 @@ PEAK_START_HOUR = 19
 MAX_STAKE = 100      # 只玩 100 底注的桌；minAmount 更高的桌直接跳过，避免 -500 这种单局大亏
 MAX_HITS_PER_GAME = 5
 FOLLOW_POLL_SECONDS = 1.5   # 官方页面 1.5s 轮询；在座时必须跟到这个节奏
-JOIN_WAIT_SECONDS = 30.0    # 报名成功后原地等发牌的上限（下一轮任务要 60 秒后才来）
+JOIN_WAIT_SECONDS = 30.0    # 报名成功后原地等发牌的上限（调度每 20 秒一轮）
 STAND_SETTLE_WAIT_SECONDS = 20.0  # 停牌后原地等结算的上限，PROBE 才有最终输赢
 MAX_FOLLOW_SECONDS = 120.0
+DONE_LOG_THROTTLE_MS = 5 * 60 * 1000  # 高频 DONE 日志同类 5 分钟最多记一条（20 秒轮询下否则刷屏）
+
+
+def _log_done(store, reason: str) -> None:
+    """落 DONE 日志，同原因 5 分钟内只记一条。
+
+    只影响日志噪音，不影响返回值与自动开庄判断（那边看的是 result['reason']）。
+    """
+    key = f"tenhalf:done_log_at:{reason.split(' ', 1)[0]}"
+    now_ms = int(time.time() * 1000)
+    try:
+        last = int(store.kv_get(key) or 0)
+    except (TypeError, ValueError):
+        last = 0
+    if now_ms - last < DONE_LOG_THROTTLE_MS:
+        return
+    store.kv_set(key, str(now_ms))
+    store.log_action("tenhalf", "DONE", reason)
 
 
 def _hour_key(now: datetime | None = None) -> str:
@@ -41,7 +60,7 @@ def _hour_key(now: datetime | None = None) -> str:
 
 
 def _hour_limit(now: datetime | None = None) -> int:
-    """本小时可玩局数：19–24 点 4 次，其余 3 次。"""
+    """本小时可玩局数：普通时段 ``HOURLY_LIMIT`` 局，19 点起 ``HOURLY_LIMIT_PEAK`` 局。"""
     hour = (now or datetime.now(TZ)).astimezone(TZ).hour
     return HOURLY_LIMIT_PEAK if hour >= PEAK_START_HOUR else HOURLY_LIMIT
 
@@ -172,7 +191,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
         except (TypeError, ValueError):
             busy_age = 0
         if 0 <= busy_age < 600:  # 开庄进行中；超过 10 分钟的残留标记自动失效
-            store.log_action("tenhalf", "DONE", "dealer_busy")
+            _log_done(store, "dealer_busy")
             return {"action": "skip", "reason": "dealer_busy",
                     "games_today": _daily_count(store, now)}
 
@@ -185,14 +204,14 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
     hour_count = _hour_count(store, now)
     hour_limit = _hour_limit(now)
     if hour_count >= hour_limit:
-        store.log_action("tenhalf", "DONE", f"hour_limit {hour_count}/{hour_limit}")
+        _log_done(store, f"hour_limit {hour_count}/{hour_limit}")
         return {"action": "skip", "reason": "hour_limit",
                 "games_today": played, "games_this_hour": hour_count}
 
     data = client.request("GET", "/api/portal/tenhalf")
     game = data.get("game") or {}
     if not game.get("active"):
-        store.log_action("tenhalf", "DONE", "no_active_round")
+        _log_done(store, "no_active_round")
         return {"action": "skip", "reason": "no_active_round", "games_today": played}
 
     round_id = str(game.get("roundId") or "")
@@ -433,7 +452,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                 pass
         store.log_action("tenhalf", "SUCCESS", f"{steps} games_today={played}")
     else:
-        store.log_action("tenhalf", "DONE", "no_action_for_state")
+        _log_done(store, "no_action_for_state")
     return {"action": steps[0] if steps else "skip", "steps": steps,
             "joined": joined, "games_today": played}
 

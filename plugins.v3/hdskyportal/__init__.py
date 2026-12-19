@@ -98,7 +98,7 @@ INTERVALS = {
     "HdskyGamedrops": 60,
     "HdskyQuota": 10 * 60,
     "HdskyChat": 15,
-    "HdskyTenhalf": 60,
+    "HdskyTenhalf": 20,  # 报名窗口实测约 30 秒，20 秒一轮才能不漏桌（原 60 秒漏掉约六成）
     "HdskyLedger": 5 * 60,
     "HdskyWatchdrop": 60,
     "HdskyLucky": 20 * 60,
@@ -112,7 +112,7 @@ class HdskyPortal(_PluginBase):
     plugin_name = "空之门户"
     plugin_desc = "签到用"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.9.0"
+    plugin_version = "1.9.1"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "hdskyportal_"
@@ -381,10 +381,10 @@ class HdskyPortal(_PluginBase):
         self._maybe_auto_dealer(reason, result)
 
     def _maybe_auto_dealer(self, reason: str, result) -> None:
-        """连续 10 分钟没有牌桌时自动开一桌当庄（每小时最多 3 次）。
+        """连续 5 分钟没有牌桌时自动开一桌当庄（不设次数上限，按共享掉落额度停）。
 
         只在「确认无桌」的分支累计；一旦有桌（哪怕本小时额度用完）就清零。
-        上游还有每账户 2 分钟一桌的冷却，冷却未到时下一轮再试。
+        上游还有每账户 3 分钟一桌的冷却，冷却未到时下一轮再试。
         """
         if not self._config.get("auto_dealer", True):
             return
