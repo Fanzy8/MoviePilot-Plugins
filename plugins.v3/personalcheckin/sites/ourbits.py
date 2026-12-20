@@ -9,7 +9,7 @@
 2. 若仍停在验证环节，等 RETRY_AFTER_BLOCKED 秒再开一次。第二次同时充当「回读确认」：
    万一第一次其实已经提交成功、只是页面没刷新，第二次会直接显示「今天已经签到过了」，
    按 ALREADY 报，而不是误报 Turnstile 失败。
-两次都拿不到结果才返回 BLOCKED，交给外层定时重试（每天 10 点一次）。
+两次都拿不到结果才返回 BLOCKED，交给外层定时重试（10/15/19 点各一次）。
 """
 from __future__ import annotations
 
@@ -22,9 +22,9 @@ from .base import ALREADY, BLOCKED, ERROR, NOAUTH, SUCCESS, SiteAdapter, SiteRes
 from .cdp import CdpError, open_page, page_text_expr
 
 SIGN_URL = "https://ourbits.club/attendance.php"
-WAIT_SECONDS = 60          # 单次页面内等 Turnstile 的最长时间
+WAIT_SECONDS = 120         # 单次页面内等 Turnstile 的最长时间（实测放行耗时 20–90 秒，60 秒会漏）
 MAX_TRIES = 2              # 一共开几次签到页
-RETRY_AFTER_BLOCKED = 40   # 第一次没通过后等多久再开一次
+RETRY_AFTER_BLOCKED = 20   # 第一次没通过后等多久再开一次
 
 
 def _num(text: str) -> str:

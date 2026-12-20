@@ -29,14 +29,15 @@
   },
   "PersonalCheckin": {
     "name": "自用签到",
-    "version": "1.2.5",
-    "description": "NodeSeek / DeepFlood / linux.sb / yzyy / 癫影（含每日转盘）/ OpenCD / PlayLet / 思齐 / OurBits / 猪猪 每日签到：08–09 点随机分钟执行，单站失败重试两次，记录余额与签到历史，结束发一条汇总通知。站点 Cookie 优先取 MP 站点表，MP 没有的站取 CookieCloud，最后回落到手工填写；OurBits / 癫影 / 猪猪走共享浏览器时把取到的 Cookie 注入浏览器，不再依赖浏览器里遗留的登录态。OpenCD/PlayLet 走 OCR 验证码，思齐读取站点 JS 自动填入的验证码；OurBits 与猪猪的 Cloudflare Turnstile 由浏览器现场完成并自动提交；癫影签到可选普通/运气，转盘可开关、次数可调；猪猪站点空闲锁屏（服务端 423）时用插件配置的当前密码自动解锁，失败站点每天 10/15/19 点各自动重试一次。",
+    "version": "1.2.6",
+    "description": "NodeSeek / DeepFlood / linux.sb / yzyy / 癫影（含每日转盘）/ OpenCD / PlayLet / 思齐 / OurBits / 猪猪 每日签到：08–09 点随机分钟执行，单站失败重试两次，记录余额与签到历史，结束发一条汇总通知。站点 Cookie 优先取 MP 站点表，MP 没有的站取 CookieCloud，最后回落到手工填写；OurBits / 癫影 / 猪猪走共享浏览器时把取到的 Cookie 注入浏览器，不再依赖浏览器里遗留的登录态。OpenCD/PlayLet 走 OCR 验证码，思齐读取站点 JS 自动填入的验证码；OurBits 与猪猪的 Cloudflare Turnstile 由浏览器现场完成并自动提交（OurBits 单次等待放宽到 120 秒，猪猪遇站点验证码加载超时按提示再点一次）；癫影签到可选普通/运气，转盘可开关、次数可调；猪猪站点空闲锁屏（服务端 423）时用插件配置的当前密码自动解锁，失败站点每天 10/15/19 点各自动重试一次。",
     "author": "Fanzy8",
     "icon": "signin.png",
     "level": 1,
     "release": true,
     "system_version": ">=3.2.3",
     "history": {
+      "v1.2.6": "OurBits 单次等 Turnstile 从 60 秒放宽到 120 秒（实测放行 20–90 秒，60 秒会漏；重开间隔 40→20 秒）；猪猪遇站点「人机验证加载超时」按站点提示再点一次（最多 2 次）；失败站点重试改为按站点取当天最后一次状态（手动单站运行不再影响其它失败站被重试）；猪猪页面等待 200 秒、CDP 超时 240 秒；清理未使用的 block_urls。",
       "v1.2.5": "猪猪新增空闲锁自动解锁：站点空闲锁屏（服务端 423）时用配置的「猪猪当前密码」填锁屏解锁再签到；失败站点自动重试从每天 1 次改为 10/15/19 点各一次（共 3 次），下午再给 Turnstile 放行机会。",
       "v1.2.4": "新增猪猪（piggo.me）签到：Cookie 取 MP 站点表（sl-session 等）注入共享浏览器，打开 /calendar 点「签到」，Cloudflare Turnstile 自动通过；判定已签到 / 签到成功与饲料余额、连续天数。",
       "v1.2.3": "站点 Cookie 改为优先取 MP 站点表、其次 CookieCloud、最后手工填写；OurBits 与癫影不再依赖共享浏览器里的登录态，运行时把 MP/CookieCloud 的 Cookie 注入浏览器（OurBits 需 ourbits_jwt，癫影需 portal_token）；OpenCD 优先用 MP 站点表里修好的那份 Cookie。",

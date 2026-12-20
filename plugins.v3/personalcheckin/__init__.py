@@ -49,7 +49,7 @@ class PersonalCheckin(_PluginBase):
     plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 / OpenCD / PlayLet / 思齐 / OurBits / 猪猪 "
                    "每日签到（含癫影转盘）：8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.2.5"
+    plugin_version = "1.2.6"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
@@ -299,26 +299,24 @@ class PersonalCheckin(_PluginBase):
                 "results": results, "scope": scope}
 
     def failed_sites(self, statuses: Optional[Tuple[str, ...]] = None) -> List[str]:
-        """今天最近一次运行里失败的站点 id（用于只重试失败站点）。
+        """今天各站点最新状态里仍失败的站点 id（用于只重试失败站点）。
 
+        按站点取当天最后一次记录（不是只看最后一轮）——手动单站运行会把
+        「最后一轮」换成单站结果，只看最后一轮会漏掉其它失败站。
         ``statuses`` 可限定只挑某些状态：自动重试只挑可恢复的
         ERROR/BLOCKED，Cookie 失效（NOAUTH）和站点明确拒绝（FAIL）重试也没用。
         """
         history = self._history()
         today = datetime.now(TZ).strftime("%Y-%m-%d")
-        today_rows = [row for row in history if str(row.get("ts") or "").startswith(today)]
-        if not today_rows:
-            return []
-        last_run_id = today_rows[-1].get("run_id")
         bad = set(statuses or (FAIL, ERROR, BLOCKED, NOAUTH))
-        ids: List[str] = []
-        for row in today_rows:
-            if row.get("run_id") != last_run_id:
+        latest: Dict[str, str] = {}
+        for row in history:
+            if not str(row.get("ts") or "").startswith(today):
                 continue
             site_id = str(row.get("site") or "")
-            if row.get("status") in bad and site_id and site_id not in ids:
-                ids.append(site_id)
-        return ids
+            if site_id:
+                latest[site_id] = str(row.get("status") or "")
+        return [site_id for site_id, status in latest.items() if status in bad]
 
     def retry_failed(self, trigger: str = "manual") -> Dict[str, Any]:
         """只重跑今天最近一轮里失败的站点，不碰已成功的站点。"""
