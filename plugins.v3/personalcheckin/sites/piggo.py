@@ -22,8 +22,8 @@ SIGN_URL = "https://piggo.me/calendar"
 PAGE_WAIT = 200     # 等日历页渲染出签到区（WebGL 指纹在本机要算 ~2 分钟，别调小）
 LOCK_WAIT = 20      # 解锁后等页面回到日历
 RESULT_WAIT = 60    # 点签到后等 Turnstile 通过、页面变成「已签到」
-MAX_CLICKS = 2      # 站点验证码加载超时后允许再点一次（站点提示「请再试一次」）
-CAPTCHA_TIMEOUT_MARK = "人机验证加载超时"
+SETTLE_SECONDS = 5  # 按钮出来后再等几秒才点：让站点启动时的推送连接/指纹上报收尾
+CAPTCHA_TIMEOUT_MARK = "人机验证加载超时"  # 站点自己 30 秒没等到验证码的提示（不原地再点）
 # 站点启动时会用 FingerprintJS 算 WebGL 指纹，在本机共享 Chromium 上要 ~110 秒。
 # 试过用 CDP 屏蔽指纹模块（D7lr-FV6.js）让页面 4 秒加载，但站点会话与 visitorId
 # 绑定，随机 visitorId 会被判未登录（NOAUTH），所以只能等它算完。
@@ -182,33 +182,34 @@ class PiggoSite(SiteAdapter):
                     return SiteResult(ERROR, "签到页没加载出内容")
                 return SiteResult(ERROR, "没找到「签到」按钮（页面结构可能变了）")
             reward = re.search(r"\+\d+", str(button.get("text") or ""))
-            for click_no in range(1, MAX_CLICKS + 1):
-                browser.mouse("mouseMoved", button["x"], button["y"])
-                browser.mouse("mousePressed", button["x"], button["y"], buttons=1, click_count=1)
-                browser.mouse("mouseReleased", button["x"], button["y"], buttons=0, click_count=1)
+            # 按钮出来后再等几秒：站点启动时要建推送 WebSocket、上报指纹，抢在它收尾前点签到
+            # 会让验证码配置推送变慢（实测同一入口 3 秒到 30 秒都有）。
+            time.sleep(SETTLE_SECONDS)
+            text = _text(browser)
+            if _signed(text):
+                return self._result(ALREADY, "今日已签到", text)
+            button = _find_sign_button(browser)
+            if not button:
+                return SiteResult(ERROR, "签到按钮消失了（页面可能已刷新），下一轮再试")
+            reward = re.search(r"\+\d+", str(button.get("text") or ""))
 
-                deadline = time.monotonic() + RESULT_WAIT
-                retry = False
-                while time.monotonic() < deadline:
-                    time.sleep(2)
-                    text = _text(browser)
-                    if _signed(text):
-                        result = self._result(SUCCESS, "签到成功", text)
-                        if reward:
-                            result.reward = f"+{reward.group(1)} 饲料"
-                        return result
-                    if CAPTCHA_TIMEOUT_MARK in text and click_no < MAX_CLICKS:
-                        # 站点自己 30 秒没等到验证码就放弃了，提示「请再试一次」——按它的提示再点一次
-                        retry = True
-                        break
-                if not retry:
-                    break
-                time.sleep(3)
-                button = _find_sign_button(browser)
-                if not button:
-                    break
+            browser.mouse("mouseMoved", button["x"], button["y"])
+            browser.mouse("mousePressed", button["x"], button["y"], buttons=1, click_count=1)
+            browser.mouse("mouseReleased", button["x"], button["y"], buttons=0, click_count=1)
+
+            deadline = time.monotonic() + RESULT_WAIT
+            while time.monotonic() < deadline:
+                time.sleep(2)
+                text = _text(browser)
+                if _signed(text):
+                    result = self._result(SUCCESS, "签到成功", text)
+                    if reward:
+                        result.reward = f"+{reward.group(1)} 饲料"
+                    return result
             if CAPTCHA_TIMEOUT_MARK in text:
-                return SiteResult(BLOCKED, "站点验证码加载超时（站点自己 30 秒内没等到 Turnstile，已重试一次）")
+                # 站点自己 30 秒没等到验证码就放弃了。**不原地再点**：每次失败都会 POST
+                # captcha/fail，连续点会累积失败计数、还容易掉登录；交给 10/15/19 点的重试。
+                return SiteResult(BLOCKED, "站点验证码加载超时（站点 30 秒内没等到 Turnstile），下一轮重试再来")
             return SiteResult(BLOCKED, f"Turnstile 没过（点签到后 {RESULT_WAIT}s 页面没变成已签到）")
         except Exception as exc:
             return SiteResult(ERROR, f"共享浏览器执行失败：{type(exc).__name__}: {exc}")
