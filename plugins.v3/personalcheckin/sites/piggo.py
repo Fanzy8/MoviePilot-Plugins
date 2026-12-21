@@ -81,17 +81,11 @@ def _unlock(browser: Any, password: str) -> str:
     deadline = time.monotonic() + LOCK_WAIT
     while time.monotonic() < deadline:
         time.sleep(1)
-        if _locked(browser):
-            continue
-        try:
-            title = str(browser.eval("document.title") or "")
-        except Exception:
-            continue
-        if "日历" in title:
+        if not _locked(browser):
+            # 锁屏组件（StepUpGate）消失即算解锁成功；不再额外要求标题含「日历」，
+            # 解锁后 SPA 可能还在重渲染，标题晚一步变会造成假失败。
             return "ok"
-    if _locked(browser):
-        return "still-locked"
-    return "no-calendar"
+    return "still-locked"
 
 
 def _balance(text: str) -> str:
@@ -188,7 +182,6 @@ class PiggoSite(SiteAdapter):
                             "no-button": "锁屏页没找到提交按钮（页面结构可能变了）",
                             "button-disabled": "锁屏页提交按钮一直是禁用状态",
                             "still-locked": "填了密码仍停在锁屏页（密码不对或站点要求额外验证）",
-                            "no-calendar": "已离开锁屏页但没回到日历页（超时）",
                         }
                         hint = hints.get(unlock_state, f"解锁脚本返回 {unlock_state}")
                         return SiteResult(BLOCKED, f"猪猪空闲锁自动解锁失败：{hint}")
