@@ -44,7 +44,7 @@ __all__ = [
     "MIN_REQUEST_INTERVAL",
 ]
 
-BASE_URL = "https://hdsky.supertimi.de:8443"
+BASE_URL = "https://app.supertimi.de"
 ORIGIN = BASE_URL
 REFERER = f"{BASE_URL}/portal"
 USER_AGENT = (
