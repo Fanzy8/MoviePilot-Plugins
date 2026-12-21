@@ -203,7 +203,7 @@ class PiggoSite(SiteAdapter):
                 if not text:
                     return SiteResult(ERROR, "签到页没加载出内容")
                 return SiteResult(ERROR, "没找到「签到」按钮（页面结构可能变了）")
-            reward = re.search(r"\+\d+", str(button.get("text") or ""))
+            reward = re.search(r"\+(\d+)", str(button.get("text") or ""))
             # 按钮出来后再等几秒：站点启动时要建推送 WebSocket、上报指纹，抢在它收尾前点签到
             # 会让验证码配置推送变慢（实测同一入口 3 秒到 30 秒都有）。
             time.sleep(SETTLE_SECONDS)
@@ -213,7 +213,7 @@ class PiggoSite(SiteAdapter):
             button = _find_sign_button(browser)
             if not button:
                 return SiteResult(ERROR, "签到按钮消失了（页面可能已刷新），下一轮再试")
-            reward = re.search(r"\+\d+", str(button.get("text") or ""))
+            reward = re.search(r"\+(\d+)", str(button.get("text") or ""))
 
             browser.mouse("mouseMoved", button["x"], button["y"])
             browser.mouse("mousePressed", button["x"], button["y"], buttons=1, click_count=1)
