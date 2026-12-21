@@ -44,6 +44,7 @@ from .errors import (
     SERVER_ERROR,
     PortalError,
 )
+from . import alerts
 from .policy import DEFAULT_OFF, DEFAULT_ON, TZ, Policy
 from .quota import parse_remaining_drops, snapshot
 from .wallet import daily_series, ledger_page, poll_ledger, stats
@@ -112,7 +113,7 @@ class HdskyPortal(_PluginBase):
     plugin_name = "空之门户"
     plugin_desc = "签到用"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.9.2"
+    plugin_version = "1.9.3"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "hdskyportal_"
@@ -218,6 +219,24 @@ class HdskyPortal(_PluginBase):
         except Exception as exc:  # 通知失败不能影响业务
             logger.warn(f"HDSky 门户助手通知发送失败：{exc!r}")
 
+    def _alert_failure(self, store, action: str, detail: str, code: str) -> None:
+        """记一次失败并按 alerts 规则推「连续失败」告警（达阈值、带冷却）。"""
+        try:
+            msg = alerts.note_failure(store, self._now_ms(), action, detail, code)
+            if msg:
+                self._notify(*msg)
+        except Exception as exc:  # 告警自身出错不能影响业务
+            logger.warn(f"HDSky 失败告警处理异常：{exc!r}")
+
+    def _alert_success(self, store) -> None:
+        """记一次成功；此前推过告警就补一条「已恢复」。"""
+        try:
+            msg = alerts.note_success(store, self._now_ms())
+            if msg:
+                self._notify(*msg)
+        except Exception as exc:
+            logger.warn(f"HDSky 恢复通知处理异常：{exc!r}")
+
     def _kv_json(self, key: str) -> dict:
         """读一个 JSON 形式的 kv，坏数据当空字典。"""
         if not self.store:
@@ -285,10 +304,12 @@ class HdskyPortal(_PluginBase):
         try:
             result = fn(client, store)
             store.kv_set(job_key, str(self._now_ms()))
+            self._alert_success(store)
             return True, "ok", result
         except PortalError as exc:
             store.kv_set(job_key, str(self._now_ms()))
             policy.note_result(action, "FAILED", f"{exc.code}: {exc.message}")
+            self._alert_failure(store, action, f"{exc.code}: {exc.message}", exc.code)
             if exc.code == AUTH_EXPIRED:
                 store.kv_set("auth_state", EXPIRED)
                 self._notify("HDSky cookie 失效",
@@ -301,6 +322,7 @@ class HdskyPortal(_PluginBase):
             except Exception:
                 pass
             self._notify("HDSky 任务异常", f"{action}：{str(exc)[:200]}")
+            self._alert_failure(store, action, repr(exc), "UNEXPECTED")
             return False, repr(exc), None
 
     def _pool_or_new(self, store=None) -> ChatPool:

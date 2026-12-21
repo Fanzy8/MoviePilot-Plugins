@@ -320,21 +320,47 @@ def horse_daily(client, store, notifier=None, now=None) -> dict:
             fed = True
             gained -= int(cheapest.get("amount") or 0)  # 喂马是支出
 
-    if walked or fed:
+    # 赛马官赛（免费，每天一次，00:01–19:59 报名、20:00 开奖）：不需要 HDSky UID
+    official_joined = False
+    official_note = ""
+    official = (horse.get("competitions") or {}).get("official") or {}
+    if (official.get("signupOpen") and not official.get("joined")
+            and (official.get("eligibility") or {}).get("canRace", True)):
+        day = _today(datetime.fromtimestamp(now_ms / 1000, TZ))
+        if store.kv_get("horse_official_try_day") != day:
+            try:
+                client.request("POST", "/api/portal/horse/race/action",
+                               json={"action": "official_join",
+                                     "requestKey": _request_key()})
+                official_joined = True
+                store.kv_set("horse_official_try_day", day)
+            except PortalError as exc:
+                # 409「已经报名」是并发下的正常结果，不算失败
+                if exc.status == 409 or "已经报名" in str(exc.message):
+                    store.kv_set("horse_official_try_day", day)
+                else:
+                    official_note = f" official_join_err={str(exc.message)[:80]}"
+
+    if walked or fed or official_joined:
         parts = []
         if walked:
             parts.append(f"walk {walk_count + 1}/{walk_max}")
         if fed:
             parts.append("feed")
+        if official_joined:
+            parts.append("official_join")
         detail = " ".join(parts)
         if gained:
             detail += f" {'+' if gained > 0 else ''}{gained}"
+        detail += official_note
         store.log_action("horse", "SUCCESS", detail)
     else:
         store.log_action(
             "horse", "DONE",
-            f"walk {walk_count}/{walk_max} feed {feed_count}/{_FEED_DAILY_LIMIT}")
-    return {"walked": walked, "fed": fed, "reason": "ok"}
+            f"walk {walk_count}/{walk_max} feed {feed_count}/{_FEED_DAILY_LIMIT}"
+            f"{official_note}")
+    return {"walked": walked, "fed": fed, "official_joined": official_joined,
+            "reason": "ok"}
 
 
 _SENT_INTERVAL_MS = 15_000   # 窗口内 15 秒一句
