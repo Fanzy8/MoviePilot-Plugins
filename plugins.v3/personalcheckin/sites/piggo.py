@@ -45,28 +45,39 @@ def _locked(browser: Any) -> bool:
         return False
 
 
-def _unlock(browser: Any, password: str) -> bool:
-    """在空闲锁屏页填当前密码并点「解锁」，成功返回 True。"""
+def _unlock(browser: Any, password: str) -> str:
+    """在空闲锁屏页填当前密码并提交；返回 ``ok`` 或失败原因短码。
+
+    锁屏是站点的 StepUpGate 组件：``form.step-up`` 里一个 ``input[name=password]``，
+    提交按钮是 ``form.step-up button[type=submit]``，文案默认是「验证并进入」而不是
+    「解锁」。按按钮文案找会永远找不到，之前因此被误报成「密码可能已改」。
+    """
     if not password:
-        return False
+        return "no-password"
     js = """(() => {
-      const inp = document.querySelector('input[name=password]');
+      const inp = document.querySelector('form.step-up input[name=password]')
+        || document.querySelector('input[name=password]');
       if (!inp) return 'no-input';
       const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
       setter.call(inp, %s);
       inp.dispatchEvent(new Event('input', {bubbles: true}));
       inp.dispatchEvent(new Event('change', {bubbles: true}));
-      const btn = Array.from(document.querySelectorAll('button')).find(
-        x => x.type === 'submit' && x.innerText.includes('解锁'));
+      const form = inp.closest('form');
+      const btn = (form && form.querySelector('button[type=submit]'))
+        || document.querySelector('form.step-up button[type=submit]')
+        || Array.from(document.querySelectorAll('button')).find(
+             x => x.type === 'submit' && /解锁|验证并进入|验证/.test(x.innerText || ''));
       if (!btn) return 'no-button';
+      if (btn.disabled) return 'button-disabled';
       btn.click();
       return 'clicked';
     })()""" % json.dumps(password)
     try:
-        if browser.eval(js) != "clicked":
-            return False
-    except Exception:
-        return False
+        step = browser.eval(js)
+    except Exception as exc:
+        return f"eval-error:{type(exc).__name__}"
+    if step != "clicked":
+        return str(step or "unknown")
     deadline = time.monotonic() + LOCK_WAIT
     while time.monotonic() < deadline:
         time.sleep(1)
@@ -77,8 +88,10 @@ def _unlock(browser: Any, password: str) -> bool:
         except Exception:
             continue
         if "日历" in title:
-            return True
-    return False
+            return "ok"
+    if _locked(browser):
+        return "still-locked"
+    return "no-calendar"
 
 
 def _balance(text: str) -> str:
@@ -168,8 +181,17 @@ class PiggoSite(SiteAdapter):
                 if _locked(browser):
                     if not password:
                         return SiteResult(BLOCKED, "猪猪页面被站点空闲锁锁住（服务端 423）；在插件配置里填「猪猪当前密码」可自动解锁")
-                    if not _unlock(browser, password):
-                        return SiteResult(BLOCKED, "猪猪空闲锁自动解锁失败（密码可能已改）")
+                    unlock_state = _unlock(browser, password)
+                    if unlock_state != "ok":
+                        hints = {
+                            "no-input": "锁屏页没找到密码输入框（页面结构可能变了）",
+                            "no-button": "锁屏页没找到提交按钮（页面结构可能变了）",
+                            "button-disabled": "锁屏页提交按钮一直是禁用状态",
+                            "still-locked": "填了密码仍停在锁屏页（密码不对或站点要求额外验证）",
+                            "no-calendar": "已离开锁屏页但没回到日历页（超时）",
+                        }
+                        hint = hints.get(unlock_state, f"解锁脚本返回 {unlock_state}")
+                        return SiteResult(BLOCKED, f"猪猪空闲锁自动解锁失败：{hint}")
                     deadline = time.monotonic() + PAGE_WAIT
                     continue
                 if _signed(text):
