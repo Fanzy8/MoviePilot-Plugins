@@ -16,7 +16,7 @@ import time
 from typing import Any, Dict, Optional, Tuple
 
 from .base import ALREADY, BLOCKED, ERROR, NOAUTH, SUCCESS, SiteAdapter, SiteResult
-from .cdp import CdpError, open_page
+from .cdp import CdpError, click_turnstile, open_page, turnstile_token
 
 SIGN_URL = "https://piggo.me/calendar"
 PAGE_WAIT = 200     # 等日历页渲染出签到区（WebGL 指纹在本机要算 ~2 分钟，别调小）
@@ -213,6 +213,7 @@ class PiggoSite(SiteAdapter):
             browser.mouse("mouseReleased", button["x"], button["y"], buttons=0, click_count=1)
 
             deadline = time.monotonic() + RESULT_WAIT
+            clicked_widget = False
             while time.monotonic() < deadline:
                 time.sleep(2)
                 text = _text(browser)
@@ -221,6 +222,9 @@ class PiggoSite(SiteAdapter):
                     if reward:
                         result.reward = f"+{reward.group(1)} 饲料"
                     return result
+                # Turnstile 挂件出现后一直「正在验证…」时点一下挂件（只点一次）
+                if not clicked_widget and not turnstile_token(browser):
+                    clicked_widget = click_turnstile(browser)
             if CAPTCHA_TIMEOUT_MARK in text:
                 # 站点自己 30 秒没等到验证码就放弃了。**不原地再点**：每次失败都会 POST
                 # captcha/fail，连续点会累积失败计数、还容易掉登录；交给 10/15/19 点的重试。

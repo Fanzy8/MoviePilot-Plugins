@@ -168,6 +168,50 @@ class CdpBrowser:
         self.send("Input.dispatchMouseEvent", params)
 
 
+def turnstile_token(browser: Any) -> str:
+    """页面上 Turnstile 隐藏输入框里的 token（还没通过时是空串）。"""
+    try:
+        return str(browser.eval(
+            "(document.querySelector('[name=cf-turnstile-response]')||{}).value||''"
+        ) or "")
+    except Exception:
+        return ""
+
+
+def click_turnstile(browser: Any) -> bool:
+    """点一下 Turnstile 挂件（左边缘内 30px、垂直居中）。
+
+    实测（2026-12-23）：挂件渲染出来、停在「正在验证…」不出 token 时，往挂件左侧
+    30px 处发一次真实鼠标点击，几秒内就出 token（OurBits、猪猪各一次）。此前只
+    移动鼠标不点击，连续多天等满 120 秒也不出 token。找不到挂件或尺寸为 0 时
+    返回 False（下一轮轮询再试）。
+    """
+    try:
+        raw = str(browser.eval(
+            "(() => {const e=document.querySelector('.cf-turnstile');"
+            "if(!e)return '';const r=e.getBoundingClientRect();"
+            "if(!r.width||!r.height)return '';"
+            "return JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height});})()"
+        ) or "")
+    except Exception:
+        return False
+    if not raw.startswith("{"):
+        return False
+    try:
+        rect = json.loads(raw)
+    except (TypeError, ValueError):
+        return False
+    cx = float(rect["x"]) + 30
+    cy = float(rect["y"]) + float(rect["h"]) / 2
+    try:
+        browser.mouse("mouseMoved", cx, cy)
+        browser.mouse("mousePressed", cx, cy, buttons=1, click_count=1)
+        browser.mouse("mouseReleased", cx, cy, buttons=0, click_count=1)
+        return True
+    except CdpError:
+        return False
+
+
 def open_page(url: str, endpoint: str = "", timeout: float = 60, activate: bool = False,
               cookie: str = "", cookie_domain: str = "") -> Tuple[CdpBrowser, str]:
     """连上共享浏览器并开一个标签页，返回 (browser, target_id)。

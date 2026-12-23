@@ -19,7 +19,7 @@ import time
 from typing import Any, Optional, Tuple
 
 from .base import ALREADY, BLOCKED, ERROR, NOAUTH, SUCCESS, SiteAdapter, SiteResult
-from .cdp import CdpError, open_page, page_text_expr
+from .cdp import CdpError, click_turnstile, open_page, page_text_expr, turnstile_token
 
 SIGN_URL = "https://ourbits.club/attendance.php"
 WAIT_SECONDS = 120         # 单次页面内等 Turnstile 的最长时间（实测放行耗时 20–90 秒，60 秒会漏）
@@ -75,6 +75,7 @@ class OurbitsSite(SiteAdapter):
         deadline = time.monotonic() + WAIT_SECONDS
         text = ""
         last_err = ""
+        clicked = False
         while time.monotonic() < deadline:
             time.sleep(2)
             try:
@@ -86,6 +87,9 @@ class OurbitsSite(SiteAdapter):
                 continue
             if _judge(text) is not None:
                 break
+            # 挂件停在「正在验证…」不出 token 时点一下挂件（只点一次）
+            if not clicked and not turnstile_token(browser):
+                clicked = click_turnstile(browser)
         return text, last_err
 
     def _nudge(self, browser: Any) -> None:
