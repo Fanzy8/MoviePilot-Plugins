@@ -178,21 +178,28 @@ def turnstile_token(browser: Any) -> str:
         return ""
 
 
-def click_turnstile(browser: Any) -> bool:
+def click_turnstile(browser: Any, selectors: Tuple[str, ...] = (".cf-turnstile", ".ts-box")) -> bool:
     """点一下 Turnstile 挂件（左边缘内 30px、垂直居中）。
 
     实测（2026-12-23）：挂件渲染出来、停在「正在验证…」不出 token 时，往挂件左侧
     30px 处发一次真实鼠标点击，几秒内就出 token（OurBits、猪猪各一次）。此前只
     移动鼠标不点击，连续多天等满 120 秒也不出 token。找不到挂件或尺寸为 0 时
     返回 False（下一轮轮询再试）。
+
+    挂件容器按站点不同：OurBits 是标准 ``.cf-turnstile``，猪猪是自绘的 ``.ts-box``
+    （页面里没有 ``.cf-turnstile``，之前因此从没点到过猪猪挂件）。按 selectors
+    顺序找第一个有尺寸的。
     """
+    js = (
+        "(() => {const sels=" + json.dumps(list(selectors)) + ";"
+        "for (const s of sels) {const e=document.querySelector(s);"
+        "if(!e)continue;const r=e.getBoundingClientRect();"
+        "if(!r.width||!r.height)continue;"
+        "return JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height});}"
+        "return '';})()"
+    )
     try:
-        raw = str(browser.eval(
-            "(() => {const e=document.querySelector('.cf-turnstile');"
-            "if(!e)return '';const r=e.getBoundingClientRect();"
-            "if(!r.width||!r.height)return '';"
-            "return JSON.stringify({x:r.x,y:r.y,w:r.width,h:r.height});})()"
-        ) or "")
+        raw = str(browser.eval(js) or "")
     except Exception:
         return False
     if not raw.startswith("{"):
