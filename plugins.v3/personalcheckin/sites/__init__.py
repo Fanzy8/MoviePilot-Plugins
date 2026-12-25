@@ -11,6 +11,7 @@ from .opencd import OpencdSite
 from .ourbits import OurbitsSite
 from .piggo import PiggoSite
 from .playlet import PlayletSite
+from .pt52 import Pt52Site
 from .siqi import SiqiSite
 from .yzyy import YzyySite
 
@@ -18,7 +19,7 @@ SITES: Tuple[SiteAdapter, ...] = tuple(
     sorted(
         (
             NodeSeekSite(), DeepFloodSite(), LinuxSbSite(), YzyySite(), Dian115Site(),
-            OpencdSite(), PlayletSite(), SiqiSite(), OurbitsSite(), PiggoSite(),
+            OpencdSite(), PlayletSite(), SiqiSite(), OurbitsSite(), PiggoSite(), Pt52Site(),
         ),
         key=lambda item: item.order,
     )
