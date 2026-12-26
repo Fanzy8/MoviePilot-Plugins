@@ -15,6 +15,7 @@
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from typing import Any, List, Optional, Tuple
@@ -109,6 +110,39 @@ def _goto(browser: CdpBrowser, url: str, wait_text: str, timeout: float = 40) ->
     return _wait_text(browser, (wait_text,), timeout)
 
 
+def _reload_wait(browser: CdpBrowser, needle: str, timeout: float = 40) -> bool:
+    """重载当前页并等新文档渲染出关键文案。
+
+    癫影前端签到/转盘后不刷新顶部积分（只刷新转盘历史查询），要读动作后的
+    真实余额，必须让页面重新拉一次 /api/portal/me。
+    """
+    try:
+        browser.eval("window.__pc_old_doc = 1")
+        href = browser.eval("location.href") or ""
+    except CdpError:
+        return False
+    if not href or not href.startswith("http"):
+        return False
+    try:
+        browser.navigate(href)
+    except CdpError:
+        pass
+    check = (
+        "(!window.__pc_old_doc) && document.readyState === 'complete'"
+        " && !!document.body && document.body.innerText.indexOf("
+        + json.dumps(needle) + ") >= 0"
+    )
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        time.sleep(1)
+        try:
+            if browser.eval(check):
+                return True
+        except CdpError:
+            continue
+    return False
+
+
 class Dian115Site(SiteAdapter):
     """癫影签到 + 转盘（共享浏览器执行）。"""
 
@@ -183,15 +217,25 @@ class Dian115Site(SiteAdapter):
             return SiteResult(ERROR, "签到结果超时（页面没有出现完成或已签到提示）")
 
         text = _text(browser)
-        balance = _stable_balance(browser, timeout=10, hold=2)
+        # 结果卡片直接带本次奖励和最新余额（页面顶部积分在动作后不会刷新）
+        card = re.search(
+            r"(?:普通签到|运气签到(?:\s*·\s*[^\s+]+)?)\s*([+-]?\d+)\s*余额\s*([\d,]+)",
+            text,
+        )
+        award = int(card.group(1)) if card else 0
+        balance = int(card.group(2).replace(",", "")) if card else 0
         if "今日已签到" in text and "签到完成" not in text:
+            top = _balance(text)
             return SiteResult(ALREADY, "今日已签到",
-                              balance=f"{balance} 积分" if balance else "")
+                              balance=f"{top} 积分" if top else "")
         if "签到失败" in text:
             return SiteResult(FAIL, "站点返回签到失败")
 
-        # 收益 = 签到后余额 − 签到前余额（页面顶部积分）
-        delta = balance - before if (balance and before) else 0
+        if not balance:
+            # 兜底：刷新页面后再读顶部积分（站点前端动作后不刷新 ["me","info"]）
+            _reload_wait(browser, "每日签到")
+            balance = _stable_balance(browser, timeout=10, hold=2)
+        delta = award if card else (balance - before if (balance and before) else 0)
         reward = f"{delta:+d} 积分" if delta else ""
         detail = "运气签到" if mode == "lucky" else "普通签到"
         # 结果区文案（运气模式有「大吉 / 倒霉」）
@@ -242,8 +286,13 @@ class Dian115Site(SiteAdapter):
                 break
             done += 1
 
-        end_balance = _stable_balance(browser)
-        delta = end_balance - start_balance if (start_balance and end_balance) else 0
         if done == 0:
             return f"转盘 {count}/{SPIN_DAILY_LIMIT}（本次未抽）"
+        # 站点前端抽奖后不刷新顶部积分（只刷新「最近 12 次」），重载后再读余额
+        if _reload_wait(browser, "立即抽奖", timeout=40):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not _balance(_text(browser)):
+                time.sleep(1)
+        end_balance = _stable_balance(browser)
+        delta = end_balance - start_balance if (start_balance and end_balance) else 0
         return f"转盘 {count}/{SPIN_DAILY_LIMIT}，本次 {done} 次，净 {delta:+d} 积分"
