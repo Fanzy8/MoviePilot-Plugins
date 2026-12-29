@@ -10,6 +10,8 @@
 - ``total < 8`` → hit（含半点，7.5 也要）；``total >= 8`` → stand
 - bust/stopped/folded → 什么都不做；单局最多 5 次 hit；每小时 10 局，每天最多 240 局
 - 调度每 20 秒一轮（报名窗口实测只有约 30 秒，60 秒轮询会漏掉六成的桌）
+- 在座就一直跟到结算：庄家抓牌阶段（dealer_draw）玩家没有 hit，不能提前收工；
+  额度只拦新报名，已报名的局（kv open_round）不受小时/日额度限制
 """
 import json
 import time
@@ -31,9 +33,11 @@ PEAK_START_HOUR = 19
 MAX_STAKE = 100      # 只玩 100 底注的桌；minAmount 更高的桌直接跳过，避免 -500 这种单局大亏
 MAX_HITS_PER_GAME = 5
 FOLLOW_POLL_SECONDS = 1.5   # 官方页面 1.5s 轮询；在座时必须跟到这个节奏
-JOIN_WAIT_SECONDS = 30.0    # 报名成功后原地等发牌的上限（调度每 20 秒一轮）
+JOIN_WAIT_SECONDS = 30.0    # 报名后 active=false 的重取窗口（等发牌上限见 MAX_FOLLOW_SECONDS）
 STAND_SETTLE_WAIT_SECONDS = 20.0  # 停牌后原地等结算的上限，PROBE 才有最终输赢
-MAX_FOLLOW_SECONDS = 120.0
+MAX_FOLLOW_SECONDS = 180.0  # 一局全流程：报名 ≤30 秒 + 庄家抓牌 ≤60 秒 + 玩家要牌 + 结算
+DEADLINE_GRACE_MS = 20_000  # 上游 deadline 超过这么久没刷新＝这局卡住/要散了，先收工
+OPEN_ROUND_KEY = "tenhalf:open_round"  # 已报名未结算的局号：额度满了也要把这局跟完
 DONE_LOG_THROTTLE_MS = 5 * 60 * 1000  # 高频 DONE 日志同类 5 分钟最多记一条（20 秒轮询下否则刷屏）
 
 
@@ -173,6 +177,19 @@ def _new_key() -> str:
     return uuid.uuid4().hex
 
 
+def _quota_block(store, played: int, hour_count: int, hour_limit: int,
+                 daily_cap: int) -> dict | None:
+    """小时/日额度拦截：到顶就返回 skip 结果，否则 None。"""
+    if played >= daily_cap:
+        store.log_action("tenhalf", "DONE", f"daily_limit {played}/{daily_cap}")
+        return {"action": "skip", "reason": "daily_limit", "games_today": played}
+    if hour_count >= hour_limit:
+        _log_done(store, f"hour_limit {hour_count}/{hour_limit}")
+        return {"action": "skip", "reason": "hour_limit",
+                "games_today": played, "games_this_hour": hour_count}
+    return None
+
+
 def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                  max_hits: int = MAX_HITS_PER_GAME,
                  poll_interval: float = FOLLOW_POLL_SECONDS,
@@ -196,23 +213,29 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                     "games_today": _daily_count(store, now)}
 
     played = _daily_count(store, now)
-    if played >= daily_cap:
-        store.log_action("tenhalf", "DONE", f"daily_limit {played}/{daily_cap}")
-        return {"action": "skip", "reason": "daily_limit", "games_today": played}
-
-    # 每小时上限：玩十点半的目的是触发游戏掉落，按小时配额平摊才能覆盖全天
     hour_count = _hour_count(store, now)
     hour_limit = _hour_limit(now)
-    if hour_count >= hour_limit:
-        _log_done(store, f"hour_limit {hour_count}/{hour_limit}")
-        return {"action": "skip", "reason": "hour_limit",
-                "games_today": played, "games_this_hour": hour_count}
+    # 上一轮报了名还没跟到结算（比如庄家抓牌时先收工了）：这局欠着，
+    # 额度到顶也得先跟完——第 10 局报名成功后计数刚好是 10/10
+    open_round = store.kv_get(OPEN_ROUND_KEY) or ""
+    if not open_round:
+        blocked = _quota_block(store, played, hour_count, hour_limit, daily_cap)
+        if blocked:
+            return blocked
 
     data = client.request("GET", "/api/portal/tenhalf")
     game = data.get("game") or {}
     if not game.get("active"):
+        if open_round:
+            store.kv_delete(OPEN_ROUND_KEY)  # 上局已经散了，标记作废
         _log_done(store, "no_active_round")
         return {"action": "skip", "reason": "no_active_round", "games_today": played}
+    if open_round and str(game.get("roundId") or "") != open_round:
+        # 已经换局：上局标记作废，按当前额度重新判定（不能靠旧标记越过额度报名）
+        store.kv_delete(OPEN_ROUND_KEY)
+        blocked = _quota_block(store, played, hour_count, hour_limit, daily_cap)
+        if blocked:
+            return blocked
 
     round_id = str(game.get("roundId") or "")
     steps: list = []
@@ -314,17 +337,11 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                 break  # 纯观战：立即返回
             if monotonic() - follow_started >= max_follow_seconds:
                 break
-            # 报名后最多原地等 30 秒；过期还没发牌就收工，交给下一轮任务
-            if (pending_deal and joined and join_started is not None
-                    and monotonic() - join_started >= JOIN_WAIT_SECONDS):
-                break
+            # 在座就一直等到轮到自己：庄家抓牌阶段（dealer_draw）玩家没有 hit，
+            # 提前收工会整局不要牌。只看上游 deadline 有没有被刷新，超过宽限没刷新＝卡住
             deadline = int(game.get("deadlineAtMs") or 0)
-            if deadline and wall_ms() >= deadline:
-                # 报名截止后还没发牌：刚 join 的话给一个等待窗口，过了才走
-                still_waiting = (joined and join_started is not None
-                                 and monotonic() - join_started < JOIN_WAIT_SECONDS)
-                if not still_waiting:
-                    break
+            if deadline and wall_ms() >= deadline + DEADLINE_GRACE_MS:
+                break
             sleep(poll_interval)
             data = client.request("GET", "/api/portal/tenhalf")
             game = data.get("game") or {}
@@ -382,13 +399,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
             played += 1
             store.kv_set("tenhalf_count", str(played))
             _bump_hour_count(store, now)
-            # 极端竞态：POST 返回时本局已过发牌阶段（0 张牌），等下去也没用
-            phase_now = str(game.get("phase") or "")
-            if (phase_now not in ("signup", "player_draw")
-                    and int((game.get("self") or {}).get("cardCount") or 0) == 0
-                    and "hit" not in (game.get("actions") or [])):
-                store.log_action("tenhalf", "DONE", "late_join_no_deal")
-                break
+            store.kv_set(OPEN_ROUND_KEY, str(game.get("roundId") or round_id or ""))
         if action == "hit":
             hits += 1
             awaiting = (cards, known_total)
