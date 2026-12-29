@@ -150,6 +150,29 @@ class Store:
             ).fetchone()
         return row[0] if row and row[0] is not None else None
 
+    def update_action_detail(self, log_id: int, detail: str) -> bool:
+        """改写一条动作日志的 detail（十点半 PROBE 结算回填用）。"""
+        with self._lock:
+            conn = self._conn()
+            cur = conn.execute(
+                "UPDATE action_log SET detail = ? WHERE id = ?",
+                (detail, int(log_id)),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+
+    def action_log_by_id(self, log_id: int) -> dict | None:
+        """按 id 取一条动作日志（十点半 PROBE 结算回填用）。"""
+        with self._lock:
+            row = self._conn().execute(
+                "SELECT id, action, status, detail, at_ms FROM action_log WHERE id = ?",
+                (int(log_id),),
+            ).fetchone()
+        if not row:
+            return None
+        return {"id": row[0], "action": row[1], "status": row[2],
+                "detail": row[3], "at_ms": row[4]}
+
     def recent_action_logs(self, action: str, limit: int = 3,
                            since_ms: int | None = None) -> list[dict]:
         """按动作取最近结果；熔断统计必须用它，不能被别的动作稀释。"""

@@ -38,6 +38,8 @@ STAND_SETTLE_WAIT_SECONDS = 20.0  # 停牌后原地等结算的上限，PROBE �
 MAX_FOLLOW_SECONDS = 180.0  # 一局全流程：报名 ≤30 秒 + 庄家抓牌 ≤60 秒 + 玩家要牌 + 结算
 DEADLINE_GRACE_MS = 20_000  # 上游 deadline 超过这么久没刷新＝这局卡住/要散了，先收工
 OPEN_ROUND_KEY = "tenhalf:open_round"  # 已报名未结算的局号：额度满了也要把这局跟完
+AWAIT_SETTLE_KEY = "tenhalf:await_settle"  # 写 PROBE 时还没结算的局，下一轮从 history 回填
+AWAIT_SETTLE_TTL_MS = 6 * 60 * 1000
 DONE_LOG_THROTTLE_MS = 5 * 60 * 1000  # 高频 DONE 日志同类 5 分钟最多记一条（20 秒轮询下否则刷屏）
 
 
@@ -190,6 +192,49 @@ def _quota_block(store, played: int, hour_count: int, hour_limit: int,
     return None
 
 
+def _backfill_settlement(store, game) -> None:
+    """上一局写 PROBE 时还没结算：这一轮拿到 game.history 后把 settlement 补回去。
+
+    我们的手牌定局（爆牌/停牌）到整局结算常要 20–70 秒，当时只能写过程快照；
+    下一轮（20 秒后）GET 到的 history 里通常已经有这一局的结算。
+    """
+    raw = store.kv_get(AWAIT_SETTLE_KEY) or ""
+    if not raw:
+        return
+    try:
+        info = json.loads(raw)
+        log_id = int(info.get("id") or 0)
+        round_id = str(info.get("roundId") or "")
+        at_ms = int(info.get("at_ms") or 0)
+    except (TypeError, ValueError):
+        store.kv_delete(AWAIT_SETTLE_KEY)
+        return
+    if not log_id or not round_id:
+        store.kv_delete(AWAIT_SETTLE_KEY)
+        return
+    if time.time() * 1000 - at_ms > AWAIT_SETTLE_TTL_MS:
+        store.kv_delete(AWAIT_SETTLE_KEY)  # 太久还没结算：局多半作废了，标记作废
+        return
+    for item in game.get("history") or []:
+        if str(item.get("roundId") or "") != round_id:
+            continue
+        settlement = item.get("settlement") or {}
+        if not settlement:
+            return  # 上游还没出结算，下一轮再看
+        row = store.action_log_by_id(log_id)
+        if not row:
+            store.kv_delete(AWAIT_SETTLE_KEY)
+            return
+        try:
+            detail = json.loads(row.get("detail") or "{}")
+        except ValueError:
+            detail = {}
+        detail["settlement"] = settlement
+        store.update_action_detail(log_id, json.dumps(detail, ensure_ascii=False))
+        store.kv_delete(AWAIT_SETTLE_KEY)
+        return
+
+
 def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                  max_hits: int = MAX_HITS_PER_GAME,
                  poll_interval: float = FOLLOW_POLL_SECONDS,
@@ -225,6 +270,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
 
     data = client.request("GET", "/api/portal/tenhalf")
     game = data.get("game") or {}
+    _backfill_settlement(store, game)
     if not game.get("active"):
         if open_round:
             store.kv_delete(OPEN_ROUND_KEY)  # 上局已经散了，标记作废
@@ -429,7 +475,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                     "爆牌" if settlement.get("bust")
                     else {"win": "赢", "lose": "输", "push": "和"}.get(
                         str(settlement.get("outcome")), "已结算"))
-            store.log_action("tenhalf", "PROBE", json.dumps({
+            probe_id = store.log_action("tenhalf", "PROBE", json.dumps({
                 "roundId": round_id_final,
                 "steps": steps,
                 "phase": game.get("phase"),
@@ -443,6 +489,12 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
                 "settlement": settlement,
                 "deadlineAtMs": game.get("deadlineAtMs"),
             }, ensure_ascii=False))
+            if not settlement:
+                # 手牌定局时整局还没结算：记下这条 PROBE，下一轮用 history 回填 settlement
+                store.kv_set(AWAIT_SETTLE_KEY, json.dumps({
+                    "id": probe_id, "roundId": round_id_final,
+                    "at_ms": int(time.time() * 1000),
+                }))
             # 赛后一句话：按结算细分话术入队（开关关闭时 speech 内部自动跳过）
             try:
                 from . import speech
