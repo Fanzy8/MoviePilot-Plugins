@@ -105,6 +105,10 @@ INTERVALS = {
     "HdskyLucky": 20 * 60,
 }
 SKIP_LOG_INTERVAL_MS = 10 * 60 * 1000
+DEALER_HOUR_TARGET = 2       # 白天（0–19 点）每小时开庄桌数
+DEALER_NIGHT_HOUR = 19       # 19 点起不开庄（实测 19–23 点庄家 -48/桌、19–22 点 -105/桌）
+DEALER_START_MINUTE = 30     # 整点 30 分后才补开庄（玩家 10 局额度一般前 25 分钟打满）
+DEALER_RETRY_MS = 60_000     # 开庄尝试最小间隔（上游 3 分钟冷却由 startLimit 挡）
 
 
 class HdskyPortal(_PluginBase):
@@ -113,7 +117,7 @@ class HdskyPortal(_PluginBase):
     plugin_name = "空之门户"
     plugin_desc = "签到用"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.9.6"
+    plugin_version = "1.9.7"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "hdskyportal_"
@@ -398,41 +402,55 @@ class HdskyPortal(_PluginBase):
                 client, store, self._pool_or_new(store)))
 
     def _job_tenhalf(self) -> None:
-        """十点半任务：内部 1.5 秒跟牌，最长 120 秒；无桌太久时自动开一桌当庄。"""
+        """十点半任务：内部 1.5 秒跟牌，最长 180 秒；按小时定额自动开庄。"""
         ok, reason, result = self._run("tenhalf", tenhalf_turn)
         self._maybe_auto_dealer(reason, result)
 
     def _maybe_auto_dealer(self, reason: str, result) -> None:
-        """连续 5 分钟没有牌桌时自动开一桌当庄（不设次数上限，按共享掉落额度停）。
+        """按小时定额开庄：0–19 点每小时 2 桌，19–24 点不开。
 
-        只在「确认无桌」的分支累计；一旦有桌（哪怕本小时额度用完）就清零。
-        上游还有每账户 3 分钟一桌的冷却，冷却未到时下一轮再试。
+        19–23 点实测庄家 -48/桌（同桌人多、被五小概率高），晚高峰不开；
+        玩家局 10 局/小时一般前 25 分钟打满，开庄排在整点 30 分后补，不抢报名。
+        玩家额度打满后 tenhalf_turn 不再 GET，所以这里自己确认一次有没有桌。
         """
         if not self._config.get("auto_dealer", True):
             return
         store = self.store
-        if store is None:
+        client = self.client
+        if store is None or client is None:
             return
         inner = str(result.get("reason") or "") if isinstance(result, dict) else ""
-        if reason != "ok" or inner != "no_active_round":
-            store.kv_set("tenhalf:no_table_since", "")
+        now = self._now()
+        target = DEALER_HOUR_TARGET if now.hour < DEALER_NIGHT_HOUR else 0
+        try:
+            done = int(store.kv_get(f"dealer_hour:{now.strftime('%Y%m%d%H')}") or 0)
+        except (TypeError, ValueError):
+            done = 0
+        if target <= 0 or done >= target:
+            return
+        if reason != "ok" or inner not in ("no_active_round", "hour_limit", "daily_limit"):
+            return
+        if now.minute < DEALER_START_MINUTE:
             return
         now_ms = self._now_ms()
         try:
-            since = int(store.kv_get("tenhalf:no_table_since") or 0)
+            last_try = int(store.kv_get("tenhalf:dealer_try_at") or 0)
         except (TypeError, ValueError):
-            since = 0
-        if not since:
-            store.kv_set("tenhalf:no_table_since", str(now_ms))
+            last_try = 0
+        if now_ms - last_try < DEALER_RETRY_MS:
             return
-        if now_ms - since < 5 * 60 * 1000:
+        store.kv_set("tenhalf:dealer_try_at", str(now_ms))
+        try:
+            data = client.request("GET", "/api/portal/tenhalf")
+        except Exception:
             return
+        if (data.get("game") or {}).get("active"):
+            return  # 有桌：这轮让玩家任务去跟
         ok, _why, out = self._run("tenhalf_dealer", tenhalf_dealer)
         if ok and isinstance(out, dict) and out.get("action") == "start":
-            store.kv_set("tenhalf:no_table_since", "")
             if out.get("players"):
                 self._notify("HDSky 自动开庄",
-                             f"连续 10 分钟没桌，已开 #{out.get('roundId')}："
+                             f"已开 #{out.get('roundId')}："
                              f"{out.get('players')} 人下注，庄家 {out.get('dealerDelta')}")
 
     def _job_ledger(self) -> None:
