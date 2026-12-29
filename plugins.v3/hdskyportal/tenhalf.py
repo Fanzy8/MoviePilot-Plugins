@@ -12,6 +12,7 @@
 - 调度每 20 秒一轮（报名窗口实测只有约 30 秒，60 秒轮询会漏掉六成的桌）
 - 在座就一直跟到结算：庄家抓牌阶段（dealer_draw）玩家没有 hit，不能提前收工；
   额度只拦新报名，已报名的局（kv open_round）不受小时/日额度限制
+- 参与节奏：两局之间至少隔 JOIN_INTERVAL_SECONDS（5 分钟），10 局摊到整小时
 """
 import json
 import time
@@ -38,6 +39,8 @@ STAND_SETTLE_WAIT_SECONDS = 20.0  # 停牌后原地等结算的上限，PROBE �
 MAX_FOLLOW_SECONDS = 180.0  # 一局全流程：报名 ≤30 秒 + 庄家抓牌 ≤60 秒 + 玩家要牌 + 结算
 DEADLINE_GRACE_MS = 20_000  # 上游 deadline 超过这么久没刷新＝这局卡住/要散了，先收工
 OPEN_ROUND_KEY = "tenhalf:open_round"  # 已报名未结算的局号：额度满了也要把这局跟完
+JOIN_INTERVAL_SECONDS = 300.0  # 两局之间至少隔 5 分钟：10 局摊到整小时，不一口气打完
+LAST_JOIN_KEY = "tenhalf:last_join_ms"  # 上次报名时间（毫秒），用于节奏判断
 AWAIT_SETTLE_KEY = "tenhalf:await_settle"  # 写 PROBE 时还没结算的局，下一轮从 history 回填
 AWAIT_SETTLE_TTL_MS = 6 * 60 * 1000
 DONE_LOG_THROTTLE_MS = 5 * 60 * 1000  # 高频 DONE 日志同类 5 分钟最多记一条（20 秒轮询下否则刷屏）
@@ -192,6 +195,15 @@ def _quota_block(store, played: int, hour_count: int, hour_limit: int,
     return None
 
 
+def _join_pace_wait(store, now_ms: int) -> bool:
+    """参与节奏：距上次报名不足 JOIN_INTERVAL_SECONDS 就还要再等。"""
+    try:
+        last_join_ms = int(store.kv_get(LAST_JOIN_KEY) or 0)
+    except (TypeError, ValueError):
+        last_join_ms = 0
+    return bool(last_join_ms) and now_ms - last_join_ms < JOIN_INTERVAL_SECONDS * 1000
+
+
 def _backfill_settlement(store, game) -> None:
     """上一局写 PROBE 时还没结算：这一轮拿到 game.history 后把 settlement 补回去。
 
@@ -267,6 +279,9 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
         blocked = _quota_block(store, played, hour_count, hour_limit, daily_cap)
         if blocked:
             return blocked
+        if _join_pace_wait(store, wall_ms()):
+            return {"action": "skip", "reason": "join_pace",
+                    "games_today": played, "games_this_hour": hour_count}
 
     data = client.request("GET", "/api/portal/tenhalf")
     game = data.get("game") or {}
@@ -282,6 +297,9 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
         blocked = _quota_block(store, played, hour_count, hour_limit, daily_cap)
         if blocked:
             return blocked
+        if _join_pace_wait(store, wall_ms()):
+            return {"action": "skip", "reason": "join_pace",
+                    "games_today": played, "games_this_hour": hour_count}
 
     round_id = str(game.get("roundId") or "")
     steps: list = []
@@ -446,6 +464,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
             store.kv_set("tenhalf_count", str(played))
             _bump_hour_count(store, now)
             store.kv_set(OPEN_ROUND_KEY, str(game.get("roundId") or round_id or ""))
+            store.kv_set(LAST_JOIN_KEY, str(wall_ms()))
         if action == "hit":
             hits += 1
             awaiting = (cards, known_total)
