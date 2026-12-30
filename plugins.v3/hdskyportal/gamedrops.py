@@ -9,7 +9,9 @@ import time
 
 __all__ = ["poll_drops"]
 
-_FRESH_WINDOW_MS = 60_000
+# 轮询间隔就是 60 秒，而掉落行进钱包流水还会滞后（createdAtMs 到可见可能过一分钟）；
+# 窗口若等于间隔，新行常因 age > 60s 被当历史丢掉（实测 12-27~12-30 漏 23 笔 3,064 银元）。
+_FRESH_WINDOW_MS = 600_000
 
 
 def poll_drops(client, store) -> list[dict]:
