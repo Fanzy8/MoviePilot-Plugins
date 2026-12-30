@@ -117,7 +117,7 @@ class HdskyPortal(_PluginBase):
     plugin_name = "空之门户"
     plugin_desc = "签到用"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.9.9"
+    plugin_version = "1.9.10"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "hdskyportal_"
@@ -849,6 +849,18 @@ class HdskyPortal(_PluginBase):
         free_limit = snap.get("free_spin_limit")
         cost = lucky_snap.get("costPerSpin")
         spin_gain = kamount("lucky_spin_gain")
+        # 免费次数按掉落累计解锁：当天掉落（随机 + 游戏）每满阈值得 1 次，封顶 free_limit。
+        # 服务端只给剩余次数，不展示进度就看不出「0 次」是已抽完还是还没解锁。
+        drop_total = snap.get("random_drop_total")
+        drop_threshold = snap.get("random_drop_threshold")
+        free_limit_n = int(free_limit) if isinstance(free_limit, (int, float)) and free_limit else 5
+        free_earned = None
+        free_next_at = None
+        if (isinstance(drop_total, (int, float)) and isinstance(drop_threshold, (int, float))
+                and drop_threshold > 0):
+            free_earned = min(int(drop_total // drop_threshold), free_limit_n)
+            if free_earned < free_limit_n:
+                free_next_at = int((free_earned + 1) * drop_threshold)
 
         # ---- 观影掉落（日上限 2000 银元）
         watch_total = 0
@@ -1394,8 +1406,14 @@ class HdskyPortal(_PluginBase):
                                     f"border-bottom:1px solid {self.LINE};margin-bottom:10px"},
                  "content": [
                      text_span("幸运转盘", "font-size:12px;letter-spacing:0.04em"),
-                     text_span("每天 5 次免费，用完后按单抽价扣银元",
-                               f"font-size:11.5px;color:{self.ON_FAINT}"),
+                     text_span(
+                         (f"掉落累计每满 {self._fmt(drop_threshold)} 得 1 次免费"
+                          f"（每日上限 {free_limit_n} 次）"
+                          if isinstance(drop_threshold, (int, float)) and drop_threshold
+                          else "掉落累计每满 2,000 得 1 次免费")
+                         + (f"，用完后按 {self._fmt(cost)} 银元/次 扣" if cost
+                            else "，用完后按单抽价扣银元"),
+                         f"font-size:11.5px;color:{self.ON_FAINT}"),
                  ]},
                 {"component": "div",
                  "props": {"style": "display:grid;grid-template-columns:repeat(4,1fr);"
@@ -1403,10 +1421,17 @@ class HdskyPortal(_PluginBase):
                  "content": [
                      mini_stat("免费剩余", f"{self._fmt(free_spins)} 次",
                                "error" if not free_spins else "primary"),
+                     mini_stat(
+                         (f"掉落进度 · 差 {self._fmt(free_next_at - int(drop_total))} 解锁第 {free_earned + 1} 次"
+                          if free_next_at else
+                          f"掉落进度 · 今日已解锁 {free_earned}/{free_limit_n} 次"
+                          if free_earned is not None else "掉落进度"),
+                         (f"{self._fmt(drop_total)} / {self._fmt(free_next_at)}"
+                          if free_next_at else
+                          self._fmt(drop_total) if free_earned is not None else "—")),
                      mini_stat("今日已抽", f"{spins_today} 次"),
                      mini_stat("今日收益", self._signed(spin_gain),
                                "success" if spin_gain > 0 else ""),
-                     mini_stat("单抽成本", f"{self._fmt(cost)}" if cost else "—"),
                  ]},
                 {"component": "div",
                  "props": {"style": f"font-size:11.5px;color:{self.ON_DIM};"
