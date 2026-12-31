@@ -110,6 +110,27 @@ class Store:
             conn.commit()
             return cur.rowcount == 1
 
+    def upgrade_ledger_kind(self, row_id: int, kind: str,
+                            only_from: tuple = ("random_drop",)) -> bool:
+        """把已入库的通用分类改判为精确分类，返回是否发生改动。
+
+        ``wallet.poll_ledger`` 按服务端 type 先入库；游戏掉落在全量流水里的
+        type 也是 ``random_drop``，随后 ``gamedrops.poll_drops`` 用
+        ``?gameDrops=1`` 的权威筛选把它改判为 ``gameDrop``。只改 kind，
+        不造新行、不改金额与时间戳，保证不重复计数、也不丢分类。
+        """
+        if not only_from:
+            return False
+        placeholders = ",".join("?" for _ in only_from)
+        with self._lock:
+            conn = self._conn()
+            cur = conn.execute(
+                f"UPDATE ledger SET kind = ? WHERE row_id = ? AND kind IN ({placeholders})",
+                (kind, int(row_id), *only_from),
+            )
+            conn.commit()
+            return cur.rowcount == 1
+
     def ledger_page(self, limit: int = 200, offset: int = 0) -> list[dict]:
         """分页取流水，按时间倒序。"""
         with self._lock:

@@ -117,7 +117,7 @@ class HdskyPortal(_PluginBase):
     plugin_name = "空之门户"
     plugin_desc = "签到用"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.9.11"
+    plugin_version = "1.9.12"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "hdskyportal_"
@@ -1072,13 +1072,8 @@ class HdskyPortal(_PluginBase):
 
         horse_snap = self._kv_json("horse_snapshot")
 
-        # ---- 今日抽奖次数：优先数最近中奖里今天的行，缺失时退回流水条数
-        day_start_ms = int(now.replace(hour=0, minute=0, second=0, microsecond=0).timestamp() * 1000)
-        recent_spins = [
-            item for item in (lucky_snap.get("recent") or [])
-            if int(item.get("createdAtMs") or 0) >= day_start_ms
-        ]
-        spins_today = max(len(recent_spins), kcount("lucky_spin_gain"))
+        # ---- 今日抽奖次数：recent 与 ledger 严格按当日日期归属并去重（跨 0 点不串天）
+        spins_today = lucky.spins_on_day(store, day, lucky_snap)
 
         # ---- 十点半小时额度
         th_hour = tenhalf_hour_count(store, now)
