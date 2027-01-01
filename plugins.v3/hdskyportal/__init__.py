@@ -105,10 +105,14 @@ INTERVALS = {
     "HdskyLucky": 20 * 60,
 }
 SKIP_LOG_INTERVAL_MS = 10 * 60 * 1000
-DEALER_HOUR_TARGET = 2       # 白天（0–19 点）每小时开庄桌数
-DEALER_NIGHT_HOUR = 19       # 19 点起不开庄（实测 19–23 点庄家 -48/桌、19–22 点 -105/桌）
-DEALER_START_MINUTE = 30     # 整点 30 分后才补开庄（玩家 10 局额度一般前 25 分钟打满）
+DEALER_HOUR_TARGET = 6       # 白天（0–19 点）每小时开庄桌数（试行「每小时 6 组」）
+DEALER_NIGHT_HOUR = 19       # 19 点起降为 DEALER_NIGHT_TARGET（实测 19–23 点庄家 -48/桌）
+DEALER_NIGHT_TARGET = 2      # 19–24 点每小时开庄桌数（试行：挑 1–2 桌）
+DEALER_START_MINUTE = 0      # 整点即可开（6 组摊到整小时，不再等 :30）
 DEALER_RETRY_MS = 60_000     # 开庄尝试最小间隔（上游 3 分钟冷却由 startLimit 挡）
+DEALER_GAP_DAY_MS = 9 * 60 * 1000     # 白天两桌开庄最小间隔（6 桌/小时 ≈ 10 分钟一桌）
+DEALER_GAP_NIGHT_MS = 25 * 60 * 1000  # 晚间两桌开庄最小间隔（2 桌/小时 ≈ 30 分钟一桌）
+DEALER_START_KEY = "tenhalf:dealer_start_ms"  # 上次成功开庄时刻（毫秒），用于间隔
 
 
 class HdskyPortal(_PluginBase):
@@ -117,7 +121,7 @@ class HdskyPortal(_PluginBase):
     plugin_name = "空之门户"
     plugin_desc = "签到用"
     plugin_icon = "Moviepilot_A.png"
-    plugin_version = "1.9.12"
+    plugin_version = "1.9.13"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "hdskyportal_"
@@ -403,15 +407,38 @@ class HdskyPortal(_PluginBase):
 
     def _job_tenhalf(self) -> None:
         """十点半任务：内部 1.5 秒跟牌，最长 180 秒；按小时定额自动开庄。"""
+        self._refresh_quota_snapshot()
         ok, reason, result = self._run("tenhalf", tenhalf_turn)
         self._maybe_auto_dealer(reason, result)
 
-    def _maybe_auto_dealer(self, reason: str, result) -> None:
-        """按小时定额开庄：0–19 点每小时 2 桌，19–24 点不开。
+    def _refresh_quota_snapshot(self, max_age_ms: int = 120_000) -> None:
+        """共享掉落额度快照超过 2 分钟就刷新：额度满了要及时拦新局。
 
-        19–23 点实测庄家 -48/桌（同桌人多、被五小概率高），晚高峰不开；
-        玩家局 10 局/小时一般前 25 分钟打满，开庄排在整点 30 分后补，不抢报名。
-        玩家额度打满后 tenhalf_turn 不再 GET，所以这里自己确认一次有没有桌。
+        HdskyQuota 固定 10 分钟一轮，撞上额度打满的那几分钟还会继续开局；
+        开局前按需补刷一次（只读 GET /api/portal/session）。
+        """
+        store = self.store
+        if store is None:
+            return
+        try:
+            snap = json.loads(store.kv_get("quota_snapshot") or "{}")
+        except (TypeError, ValueError):
+            snap = {}
+        try:
+            at_ms = int((snap or {}).get("at_ms") or 0)
+        except (TypeError, ValueError):
+            at_ms = 0
+        if self._now_ms() - at_ms < max_age_ms:
+            return
+        self._run("quota", quota.snapshot)
+
+    def _maybe_auto_dealer(self, reason: str, result) -> None:
+        """按小时定额开庄：0–19 点每小时 6 桌，19–24 点每小时 2 桌。
+
+        试行「每小时 6 组」：每组 1 局玩家 + 1 桌开庄，按 DEALER_GAP_DAY_MS（9 分钟）
+        摊到整小时；19–23 点实测庄家 -48/桌，只放 DEALER_NIGHT_TARGET 桌/小时。
+        本小时共享掉落额度满了就不开（tenhalf_turn 返回 drop_quota_full 时这里不触发）。
+        玩家额度打满或等下一个 10 分钟间隔时 tenhalf_turn 不再 GET，所以这里自己确认有没有桌。
         """
         if not self._config.get("auto_dealer", True):
             return
@@ -421,18 +448,28 @@ class HdskyPortal(_PluginBase):
             return
         inner = str(result.get("reason") or "") if isinstance(result, dict) else ""
         now = self._now()
-        target = DEALER_HOUR_TARGET if now.hour < DEALER_NIGHT_HOUR else 0
+        if now.hour < DEALER_NIGHT_HOUR:
+            target, gap_ms = DEALER_HOUR_TARGET, DEALER_GAP_DAY_MS
+        else:
+            target, gap_ms = DEALER_NIGHT_TARGET, DEALER_GAP_NIGHT_MS
         try:
             done = int(store.kv_get(f"dealer_hour:{now.strftime('%Y%m%d%H')}") or 0)
         except (TypeError, ValueError):
             done = 0
         if target <= 0 or done >= target:
             return
-        if reason != "ok" or inner not in ("no_active_round", "hour_limit", "daily_limit"):
+        if reason != "ok" or inner not in ("", "no_active_round", "hour_limit",
+                                           "daily_limit", "join_pace"):
             return
         if now.minute < DEALER_START_MINUTE:
             return
         now_ms = self._now_ms()
+        try:
+            last_start = int(store.kv_get(DEALER_START_KEY) or 0)
+        except (TypeError, ValueError):
+            last_start = 0
+        if last_start and now_ms - last_start < gap_ms:
+            return
         try:
             last_try = int(store.kv_get("tenhalf:dealer_try_at") or 0)
         except (TypeError, ValueError):
@@ -448,6 +485,7 @@ class HdskyPortal(_PluginBase):
             return  # 有桌：这轮让玩家任务去跟
         ok, _why, out = self._run("tenhalf_dealer", tenhalf_dealer)
         if ok and isinstance(out, dict) and out.get("action") == "start":
+            store.kv_set(DEALER_START_KEY, str(self._now_ms()))
             if out.get("players"):
                 self._notify("HDSky 自动开庄",
                              f"已开 #{out.get('roundId')}："
@@ -2159,7 +2197,7 @@ class HdskyPortal(_PluginBase):
                     {"component": "VCol", "props": {"cols": 12, "md": 4}, "content": [
                         {"component": "VSwitch",
                          "props": {"model": "auto_dealer", "label": "无桌自动开庄",
-                                   "hint": "连续 5 分钟没牌桌时，开 100 底注桌当庄；不设次数上限，本小时共享掉落额度满了就停（需准备 1,000 本金）",
+                                   "hint": "按小时定额开庄：0–19 点每小时 6 桌、19–24 点每小时 2 桌（与玩家局交替，约 10 分钟一组）；本小时共享掉落额度满了就停（需准备 1,000 本金）",
                                    "persistent-hint": True}}]},
                 ]},
                 {"component": "VRow", "content": [
@@ -2175,7 +2213,7 @@ class HdskyPortal(_PluginBase):
                     {"component": "VCol", "props": {"cols": 12}, "content": [
                         {"component": "VAlert", "props": {
                             "type": "info", "variant": "tonal", "density": "compact",
-                            "text": "动作开关：签到 07:00 后；其它动作 08:00–24:00；聊天每小时 2 次（19–24 点 3 次）；十点半每小时 10 局，每天最多 240 局（触发游戏掉落）、底注 100。动作开关在插件配置页切换。"}}]},
+                            "text": "动作开关：签到 07:00 后；其它动作 08:00–24:00；聊天每小时 2 次（19–24 点 3 次）；十点半每小时 6 局（6 组，每组 1 局玩家 + 1 桌开庄），每天最多 144 局（触发游戏掉落）、底注 100。动作开关在插件配置页切换。"}}]},
                 ]},
                 {"component": "VRow", "content": [
                     self._switch_col("checkin", "每日签到", "07:00 后"),
@@ -2186,7 +2224,7 @@ class HdskyPortal(_PluginBase):
                 {"component": "VRow", "content": [
                     self._switch_col("horse", "养马日常", "15 分钟"),
                     self._switch_col("chat", "聊天掉宝", "旧的窗口连发"),
-                    self._switch_col("tenhalf", "十点半", "每小时 10 局"),
+                    self._switch_col("tenhalf", "十点半", "每小时 6 局"),
                     self._switch_col("watchdrop", "观影掉落", "1 分钟"),
                 ]},
                 {"component": "VRow", "content": [

@@ -8,11 +8,12 @@
 - 未在座且有 join → join，金额只取 ``limits.minAmount``
 - 5 张且 ≤10.5 点（5 小）→ 有 stand 就 stand，没有 stand 就**不发请求**，绝不 hit
 - ``total < 8`` → hit（含半点，7.5 也要）；``total >= 8`` → stand
-- bust/stopped/folded → 什么都不做；单局最多 5 次 hit；每小时 10 局，每天最多 240 局
+- bust/stopped/folded → 什么都不做；单局最多 5 次 hit；每小时 6 局，每天最多 144 局
 - 调度每 20 秒一轮（报名窗口实测只有约 30 秒，60 秒轮询会漏掉六成的桌）
 - 在座就一直跟到结算：庄家抓牌阶段（dealer_draw）玩家没有 hit，不能提前收工；
   额度只拦新报名，已报名的局（kv open_round）不受小时/日额度限制
-- 参与节奏：两局之间至少隔 JOIN_INTERVAL_SECONDS（4 分钟），10 局摊到整小时
+- 参与节奏：两局之间至少隔 JOIN_INTERVAL_SECONDS（10 分钟），6 局摊到整小时
+  （试行「每小时 6 组」：每组 1 局玩家 + 1 桌开庄，与 auto_dealer 的 9 分钟间隔交替）
 """
 import json
 import time
@@ -27,9 +28,9 @@ __all__ = [
     "FOLLOW_POLL_SECONDS", "MAX_FOLLOW_SECONDS", "MAX_HITS_PER_GAME", "DAILY_GAME_CAP",
 ]
 
-DAILY_GAME_CAP = 240  # 10 局/小时 × 24 小时（2026-12-01 用户要求提高到 10 局/小时）
-HOURLY_LIMIT = 10
-HOURLY_LIMIT_PEAK = 10
+DAILY_GAME_CAP = 144  # 6 局/小时 × 24 小时（试行「每小时 6 组」，原 10 局/小时 × 24 = 240）
+HOURLY_LIMIT = 6
+HOURLY_LIMIT_PEAK = 6
 PEAK_START_HOUR = 19
 MAX_STAKE = 100      # 只玩 100 底注的桌；minAmount 更高的桌直接跳过，避免 -500 这种单局大亏
 MAX_HITS_PER_GAME = 5
@@ -39,7 +40,7 @@ STAND_SETTLE_WAIT_SECONDS = 20.0  # 停牌后原地等结算的上限，PROBE �
 MAX_FOLLOW_SECONDS = 180.0  # 一局全流程：报名 ≤30 秒 + 庄家抓牌 ≤60 秒 + 玩家要牌 + 结算
 DEADLINE_GRACE_MS = 20_000  # 上游 deadline 超过这么久没刷新＝这局卡住/要散了，先收工
 OPEN_ROUND_KEY = "tenhalf:open_round"  # 已报名未结算的局号：额度满了也要把这局跟完
-JOIN_INTERVAL_SECONDS = 240.0  # 两局之间至少隔 4 分钟：10 局摊到整小时，不一口气打完
+JOIN_INTERVAL_SECONDS = 600.0  # 两局之间至少隔 10 分钟：6 局摊到整小时，不一口气打完
 LAST_JOIN_KEY = "tenhalf:last_join_ms"  # 上次报名时间（毫秒），用于节奏判断
 AWAIT_SETTLE_KEY = "tenhalf:await_settle"  # 写 PROBE 时还没结算的局，下一轮从 history 回填
 AWAIT_SETTLE_TTL_MS = 6 * 60 * 1000
@@ -273,7 +274,7 @@ def tenhalf_turn(client, store, daily_cap: int = DAILY_GAME_CAP,
     hour_count = _hour_count(store, now)
     hour_limit = _hour_limit(now)
     # 上一轮报了名还没跟到结算（比如庄家抓牌时先收工了）：这局欠着，
-    # 额度到顶也得先跟完——第 10 局报名成功后计数刚好是 10/10
+    # 额度到顶也得先跟完——第 6 局报名成功后计数刚好是 6/6
     open_round = store.kv_get(OPEN_ROUND_KEY) or ""
     if not open_round:
         blocked = _quota_block(store, played, hour_count, hour_limit, daily_cap)
