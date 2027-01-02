@@ -46,10 +46,10 @@ class PersonalCheckin(_PluginBase):
     """自用签到插件。"""
 
     plugin_name = "自用签到"
-    plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 / OpenCD / PlayLet / 思齐 / OurBits / 猪猪 / 52PT "
+    plugin_desc = ("NodeSeek / DeepFlood / linux.sb / yzyy / 癫影 / OpenCD / PlayLet / 思齐 / OurBits / 猪猪 / 52PT / 国语视界 "
                    "每日签到（含癫影转盘）：8–9 点随机执行，记录余额与历史，MP 通知")
     plugin_icon = "signin.png"
-    plugin_version = "1.2.15"
+    plugin_version = "1.2.16"
     plugin_author = "Fanzy8"
     author_url = "https://github.com/Fanzy8"
     plugin_config_prefix = "personalcheckin_"
@@ -121,6 +121,8 @@ class PersonalCheckin(_PluginBase):
         config["dian115_spin_times"] = 20
         # 猪猪空闲锁（服务端 423）：填当前登录密码后自动解锁，留空则遇锁报 BLOCKED
         config["piggo_password"] = ""
+        # 国语视界签到留言（3–50 字），留空用默认
+        config["cnlang_say"] = "每日签到"
         return config
 
     def _site_enabled(self, site_id: str) -> bool:
@@ -678,6 +680,10 @@ class PersonalCheckin(_PluginBase):
         rows.append(self._row([
             self._col(12, 12, self._text("piggo_password", "🔒 猪猪当前密码（空闲锁自动解锁）", "password",
                                           hint="站点空闲后锁屏（服务端 423），填当前登录密码后插件自动解锁再签到；留空则遇锁跳过")),
+        ]))
+        rows.append(self._row([
+            self._col(12, 12, self._text("cnlang_say", "国语视界签到留言",
+                                          hint="每日签到时「我今天最想说」的内容，3–50 字；留空用默认「每日签到」")),
         ]))
         rows.append(self._row([
             self._col(12, 12, {
